@@ -452,7 +452,6 @@ from flask import session, redirect, render_template_string
 
 app.secret_key = os.getenv("SECRET_KEY") or secrets.token_hex(32)
 
-
 @app.route("/admin", methods=["GET", "POST"])
 def web_admin():
     if not session.get("gds_admin"):
