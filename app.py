@@ -1,14 +1,16 @@
+
 import os
-import sqlite3
+import psycopg2
 import requests
 from flask import Flask, request, jsonify
+from psycopg2.extras import RealDictCursor
 
 app = Flask(__name__)
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 ADMIN_CHAT_ID = str(os.getenv("ADMIN_CHAT_ID", ""))
 WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "")
-DB = "gds.db"
+DATABASE_URL = os.getenv("DATABASE_URL")
 
 CATEGORIES = [
     "الذكاء الاصطناعي",
@@ -21,43 +23,67 @@ CATEGORIES = [
     "أدوات الأعمال والإنتاجية"
 ]
 
-def db():
-    con = sqlite3.connect(DB)
-    con.row_factory = sqlite3.Row
-    con.execute("""
-        CREATE TABLE IF NOT EXISTS products (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL,
-            category TEXT NOT NULL,
-            price TEXT NOT NULL
-        )
-    """)
-    con.execute("""
-        CREATE TABLE IF NOT EXISTS orders (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id TEXT,
-            username TEXT,
-            product TEXT,
-            status TEXT DEFAULT 'جديد'
-        )
-    """)
-    con.commit()
-    return con
 
-def send(chat_id, text, keyboard=None):
-    if not BOT_TOKEN:
-        return
-    data = {"chat_id": chat_id, "text": text}
-    if keyboard:
-        data["reply_markup"] = keyboard
-    requests.post(
-        f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
-        json=data,
-        timeout=15
+def db():
+    if not DATABASE_URL:
+        raise RuntimeError("DATABASE_URL is missing")
+
+    return psycopg2.connect(
+        DATABASE_URL,
+        sslmode="require",
+        cursor_factory=RealDictCursor,
+        connect_timeout=15
     )
 
+
+def init_db():
+    con = db()
+    try:
+        with con.cursor() as cur:
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS products (
+                    id SERIAL PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    price TEXT NOT NULL
+                )
+            """)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS orders (
+                    id SERIAL PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    username TEXT,
+                    product TEXT NOT NULL,
+                    status TEXT DEFAULT 'جديد',
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+        con.commit()
+    finally:
+        con.close()
+
+
+def send(chat_id, message, keyboard=None):
+    if not BOT_TOKEN:
+        return
+
+    data = {"chat_id": chat_id, "text": message}
+    if keyboard:
+        data["reply_markup"] = keyboard
+
+    try:
+        requests.post(
+            f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
+            json=data,
+            timeout=15
+        )
+    except requests.RequestException:
+        app.logger.exception("Telegram send failed")
+
+
 def is_admin(chat_id):
-    return str(chat_id) == ADMIN_CHAT_ID and bool(ADMIN_CHAT_ID)
+    return bool(ADMIN_CHAT_ID) and str(chat_id) == ADMIN_CHAT_ID
+
 
 def main_menu():
     return {
@@ -68,192 +94,251 @@ def main_menu():
         "resize_keyboard": True
     }
 
+
 def show_categories(chat_id):
     buttons = [
-        [{"text": c, "callback_data": f"cat:{i}"}]
-        for i, c in enumerate(CATEGORIES)
+        [{"text": category, "callback_data": f"cat:{i}"}]
+        for i, category in enumerate(CATEGORIES)
     ]
-    send(chat_id, "اختر القسم الذي تريده:", {
-        "inline_keyboard": buttons
-    })
+    send(chat_id, "اختر القسم:", {"inline_keyboard": buttons})
+
 
 def show_products(chat_id, category):
     con = db()
-    products = con.execute(
-        "SELECT * FROM products WHERE category=?",
-        (category,)
-    ).fetchall()
-    con.close()
+    try:
+        with con.cursor() as cur:
+            cur.execute(
+                "SELECT id, name, price FROM products WHERE category=%s ORDER BY id",
+                (category,)
+            )
+            products = cur.fetchall()
+    finally:
+        con.close()
 
     if not products:
         send(chat_id, "لا توجد منتجات في هذا القسم حالياً.")
         return
 
-    buttons = []
-    for p in products:
-        buttons.append([{
+    buttons = [
+        [{
             "text": f"{p['name']} - {p['price']} DZD",
             "callback_data": f"prod:{p['id']}"
-        }])
-
+        }]
+        for p in products
+    ]
     send(chat_id, f"منتجات قسم {category}:", {
         "inline_keyboard": buttons
     })
 
+
 def show_product(chat_id, product_id):
     con = db()
-    p = con.execute(
-        "SELECT * FROM products WHERE id=?",
-        (product_id,)
-    ).fetchone()
-    con.close()
+    try:
+        with con.cursor() as cur:
+            cur.execute(
+                "SELECT * FROM products WHERE id=%s",
+                (product_id,)
+            )
+            product = cur.fetchone()
+    finally:
+        con.close()
 
-    if not p:
+    if not product:
         send(chat_id, "المنتج غير موجود.")
         return
 
-    send(chat_id,
-        f"🛍️ {p['name']}\n"
-        f"📂 القسم: {p['category']}\n"
-        f"💰 السعر: {p['price']} DZD\n\n"
-        "لطلب المنتج اضغط على زر الطلب.",
+    send(
+        chat_id,
+        f"🛍️ {product['name']}\n"
+        f"📂 القسم: {product['category']}\n"
+        f"💰 السعر: {product['price']} DZD",
         {
             "inline_keyboard": [[{
                 "text": "✅ اطلب الآن",
-                "callback_data": f"order:{p['id']}"
+                "callback_data": f"order:{product_id}"
             }]]
         }
     )
 
+
 def create_order(chat_id, username, product_id):
     con = db()
-    p = con.execute(
-        "SELECT * FROM products WHERE id=?",
-        (product_id,)
-    ).fetchone()
+    try:
+        with con.cursor() as cur:
+            cur.execute(
+                "SELECT name FROM products WHERE id=%s",
+                (product_id,)
+            )
+            product = cur.fetchone()
 
-    if not p:
+            if not product:
+                send(chat_id, "المنتج غير موجود.")
+                return
+
+            cur.execute("""
+                INSERT INTO orders(user_id, username, product)
+                VALUES (%s, %s, %s)
+                RETURNING id
+            """, (str(chat_id), username, product["name"]))
+
+            order_id = cur.fetchone()["id"]
+
+        con.commit()
+    finally:
         con.close()
-        send(chat_id, "المنتج غير موجود.")
-        return
 
-    con.execute(
-        "INSERT INTO orders(user_id,username,product) VALUES(?,?,?)",
-        (str(chat_id), username, p["name"])
+    send(
+        chat_id,
+        f"✅ تم تسجيل طلبك رقم {order_id}.\n"
+        "سنتواصل معك قريباً."
     )
-    order_id = con.execute(
-        "SELECT last_insert_rowid()"
-    ).fetchone()[0]
-    con.commit()
-    con.close()
-
-    send(chat_id, f"✅ تم تسجيل طلبك رقم {order_id}.\nسنتواصل معك قريباً.")
 
     if ADMIN_CHAT_ID:
         send(
             ADMIN_CHAT_ID,
             f"📦 طلب جديد رقم {order_id}\n"
             f"الزبون: @{username or 'بدون اسم'}\n"
-            f"المنتج: {p['name']}\n"
+            f"المنتج: {product['name']}\n"
             f"رقم الحساب: {chat_id}"
         )
 
+
 def admin_help(chat_id):
-    send(chat_id,
-        "👨‍💼 لوحة إدارة Global Digital Shop\n\n"
+    send(
+        chat_id,
+        "👨‍💼 إدارة Global Digital Shop\n\n"
         "/add الاسم | القسم | السعر\n"
         "/price رقم_المنتج السعر\n"
         "/delete رقم_المنتج\n"
-        "/products عرض المنتجات\n"
-        "/orders عرض الطلبات\n"
+        "/products\n"
+        "/orders\n"
         "/done رقم_الطلب\n"
         "/reject رقم_الطلب"
     )
 
-def handle_admin(chat_id, text):
+
+def handle_admin(chat_id, message):
     con = db()
+    try:
+        with con.cursor() as cur:
 
-    if text == "/admin":
-        admin_help(chat_id)
+            if message == "/admin":
+                admin_help(chat_id)
 
-    elif text.startswith("/add "):
-        try:
-            name, category, price = [
-                x.strip() for x in text[5:].split("|", 2)
-            ]
-            if category not in CATEGORIES:
-                send(chat_id, "القسم غير صحيح. اختر أحد الأقسام الموجودة.")
-            else:
-                con.execute(
-                    "INSERT INTO products(name,category,price) VALUES(?,?,?)",
-                    (name, category, price)
+            elif message.startswith("/add "):
+                try:
+                    name, category, price = [
+                        x.strip() for x in message[5:].split("|", 2)
+                    ]
+
+                    if not name or not price or category not in CATEGORIES:
+                        send(chat_id, "تحقق من اسم المنتج والقسم والسعر.")
+                    else:
+                        cur.execute("""
+                            INSERT INTO products(name, category, price)
+                            VALUES (%s, %s, %s)
+                        """, (name, category, price))
+                        con.commit()
+                        send(chat_id, "✅ تمت إضافة المنتج بنجاح.")
+
+                except ValueError:
+                    send(
+                        chat_id,
+                        "الصيغة الصحيحة:\n"
+                        "/add الاسم | القسم | السعر"
+                    )
+
+            elif message.startswith("/price "):
+                try:
+                    product_id, price = message[7:].split(maxsplit=1)
+                    cur.execute(
+                        "UPDATE products SET price=%s WHERE id=%s",
+                        (price.strip(), product_id)
+                    )
+                    con.commit()
+                    send(
+                        chat_id,
+                        "✅ تم تحديث السعر."
+                        if cur.rowcount else "لم يتم العثور على المنتج."
+                    )
+                except ValueError:
+                    send(chat_id, "الصيغة: /price رقم_المنتج السعر")
+
+            elif message.startswith("/delete "):
+                product_id = message.split(maxsplit=1)[1]
+                cur.execute(
+                    "DELETE FROM products WHERE id=%s",
+                    (product_id,)
                 )
                 con.commit()
-                send(chat_id, "✅ تمت إضافة المنتج بنجاح.")
-        except Exception:
-            send(chat_id, "الصيغة:\n/add الاسم | القسم | السعر")
+                send(
+                    chat_id,
+                    "✅ تم حذف المنتج."
+                    if cur.rowcount else "المنتج غير موجود."
+                )
 
-    elif text.startswith("/price "):
-        try:
-            product_id, price = text[7:].split()
-            con.execute(
-                "UPDATE products SET price=? WHERE id=?",
-                (price, product_id)
-            )
-            con.commit()
-            send(chat_id, "✅ تم تحديث السعر.")
-        except Exception:
-            send(chat_id, "الصيغة:\n/price رقم_المنتج السعر")
+            elif message == "/products":
+                cur.execute("SELECT * FROM products ORDER BY id")
+                products = cur.fetchall()
+                result = "\n".join(
+                    f"#{p['id']} - {p['name']} - {p['price']} DZD"
+                    for p in products
+                )
+                send(chat_id, result or "لا توجد منتجات.")
 
-    elif text.startswith("/delete "):
-        try:
-            product_id = text.split()[1]
-            con.execute("DELETE FROM products WHERE id=?", (product_id,))
-            con.commit()
-            send(chat_id, "✅ تم حذف المنتج.")
-        except Exception:
-            send(chat_id, "الصيغة:\n/delete رقم_المنتج")
+            elif message == "/orders":
+                cur.execute("""
+                    SELECT * FROM orders
+                    ORDER BY id DESC LIMIT 30
+                """)
+                orders = cur.fetchall()
+                result = "\n".join(
+                    f"#{o['id']} - {o['product']} - {o['status']}"
+                    for o in orders
+                )
+                send(chat_id, result or "لا توجد طلبات.")
 
-    elif text == "/products":
-        products = con.execute("SELECT * FROM products").fetchall()
-        result = "\n".join(
-            f"#{p['id']} - {p['name']} - {p['price']} DZD"
-            for p in products
-        )
-        send(chat_id, result or "لا توجد منتجات.")
+            elif message.startswith("/done ") or message.startswith("/reject "):
+                command, order_id = message.split(maxsplit=1)
+                status = "مكتمل" if command == "/done" else "مرفوض"
 
-    elif text == "/orders":
-        orders = con.execute("SELECT * FROM orders ORDER BY id DESC LIMIT 30").fetchall()
-        result = "\n".join(
-            f"#{o['id']} - {o['product']} - {o['status']}"
-            for o in orders
-        )
-        send(chat_id, result or "لا توجد طلبات.")
+                cur.execute(
+                    "UPDATE orders SET status=%s WHERE id=%s RETURNING user_id",
+                    (status, order_id)
+                )
+                order = cur.fetchone()
+                con.commit()
 
-    elif text.startswith("/done ") or text.startswith("/reject "):
-        try:
-            command, order_id = text.split()
-            status = "مكتمل" if command == "/done" else "مرفوض"
-            con.execute(
-                "UPDATE orders SET status=? WHERE id=?",
-                (status, order_id)
-            )
-            con.commit()
-            send(chat_id, f"✅ تم تحديث الطلب إلى: {status}")
-        except Exception:
-            send(chat_id, "تحقق من رقم الطلب.")
+                if order:
+                    send(order["user_id"], f"تم تحديث طلبك رقم {order_id}: {status}")
+                    send(chat_id, f"✅ تم تحديث الطلب إلى: {status}")
+                else:
+                    send(chat_id, "رقم الطلب غير موجود.")
 
-    else:
-        admin_help(chat_id)
+            else:
+                admin_help(chat_id)
 
-    con.close()
+    finally:
+        con.close()
+
 
 @app.route("/health")
 def health():
-    return jsonify({
-        "status": "running",
-        "store": "Global Digital Shop"
-    })
+    try:
+        con = db()
+        con.close()
+        return jsonify({
+            "status": "running",
+            "database": "connected",
+            "store": "Global Digital Shop"
+        })
+    except Exception:
+        app.logger.exception("Database health check failed")
+        return jsonify({
+            "status": "error",
+            "database": "disconnected"
+        }), 503
+
 
 @app.route("/webhook", methods=["POST"])
 def webhook():
@@ -267,27 +352,31 @@ def webhook():
     update = request.get_json(silent=True) or {}
 
     if "callback_query" in update:
-        q = update["callback_query"]
-        chat_id = q["message"]["chat"]["id"]
-        data = q["data"]
-        username = q.get("from", {}).get("username", "")
+        query = update["callback_query"]
+        chat_id = query["message"]["chat"]["id"]
+        data = query["data"]
+        username = query.get("from", {}).get("username", "")
 
-        requests.post(
-            f"https://api.telegram.org/bot{BOT_TOKEN}/answerCallbackQuery",
-            json={"callback_query_id": q["id"]},
-            timeout=10
-        )
+        try:
+            requests.post(
+                f"https://api.telegram.org/bot{BOT_TOKEN}/answerCallbackQuery",
+                json={"callback_query_id": query["id"]},
+                timeout=10
+            )
 
-        if data.startswith("cat:"):
-            index = int(data.split(":")[1])
-            if 0 <= index < len(CATEGORIES):
-                show_products(chat_id, CATEGORIES[index])
+            if data.startswith("cat:"):
+                index = int(data.split(":")[1])
+                if 0 <= index < len(CATEGORIES):
+                    show_products(chat_id, CATEGORIES[index])
 
-        elif data.startswith("prod:"):
-            show_product(chat_id, int(data.split(":")[1]))
+            elif data.startswith("prod:"):
+                show_product(chat_id, int(data.split(":")[1]))
 
-        elif data.startswith("order:"):
-            create_order(chat_id, username, int(data.split(":")[1]))
+            elif data.startswith("order:"):
+                create_order(chat_id, username, int(data.split(":")[1]))
+
+        except Exception:
+            app.logger.exception("Callback processing failed")
 
         return jsonify({"ok": True})
 
@@ -298,43 +387,61 @@ def webhook():
     chat_id = message["chat"]["id"]
     text = message.get("text", "").strip()
 
-    if is_admin(chat_id) and text.startswith("/"):
-        handle_admin(chat_id, text)
+    try:
+        if is_admin(chat_id) and text.startswith("/"):
+            handle_admin(chat_id, text)
 
-    elif text == "/start":
-        send(chat_id,
-            "مرحباً بك في Global Digital Shop 🌐\n"
-            "متجرك للخدمات والمنتجات الرقمية.",
-            main_menu()
-        )
+        elif text == "/start":
+            send(
+                chat_id,
+                "مرحباً بك في Global Digital Shop 🌐\n"
+                "متجرك للخدمات والمنتجات الرقمية.",
+                main_menu()
+            )
 
-    elif text == "🛍️ المنتجات":
-        show_categories(chat_id)
+        elif text == "🛍️ المنتجات":
+            show_categories(chat_id)
 
-    elif text == "📦 طلباتي":
-        con = db()
-        orders = con.execute(
-            "SELECT * FROM orders WHERE user_id=? ORDER BY id DESC",
-            (str(chat_id),)
-        ).fetchall()
-        con.close()
-        result = "\n".join(
-            f"طلب #{o['id']} - {o['product']} - {o['status']}"
-            for o in orders
-        )
-        send(chat_id, result or "ليس لديك طلبات حالياً.")
+        elif text == "📦 طلباتي":
+            con = db()
+            try:
+                with con.cursor() as cur:
+                    cur.execute(
+                        "SELECT * FROM orders WHERE user_id=%s ORDER BY id DESC",
+                        (str(chat_id),)
+                    )
+                    orders = cur.fetchall()
+            finally:
+                con.close()
 
-    elif text == "🌐 اللغة":
-        send(chat_id, "اللغة العربية متاحة حالياً.")
+            result = "\n".join(
+                f"طلب #{o['id']} - {o['product']} - {o['status']}"
+                for o in orders
+            )
+            send(chat_id, result or "ليس لديك طلبات حالياً.")
 
-    elif text == "📞 التواصل":
-        send(chat_id, "للتواصل مع الإدارة، أرسل رسالتك هنا.")
+        elif text == "🌐 اللغة":
+            send(chat_id, "اللغة العربية متاحة حالياً.")
 
-    else:
-        send(chat_id, "استخدم أزرار القائمة للمتابعة.", main_menu())
+        elif text == "📞 التواصل":
+            send(chat_id, "للتواصل مع الإدارة، أرسل رسالتك هنا.")
+
+        else:
+            send(chat_id, "استخدم أزرار القائمة للمتابعة.", main_menu())
+
+    except Exception:
+        app.logger.exception("Message processing failed")
+        send(chat_id, "حدث خطأ مؤقت. حاول مرة أخرى.")
 
     return jsonify({"ok": True})
 
+
+# Create database tables when the service starts
+init_db()
+
+
 if __name__ == "__main__":
-    db()
-    app.run(host="0.0.0.0", port=int(os.getenv("PORT", 10000)))
+    app.run(
+        host="0.0.0.0",
+        port=int(os.getenv("PORT", 10000))
+    )
