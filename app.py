@@ -1,5 +1,5 @@
-
 import os
+import time
 import secrets
 import logging
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -103,6 +103,10 @@ def init_db():
 
     try:
         with con.cursor() as cur:
+
+            # FIX: serialize initialization across several workers.
+            # The transaction-level lock is released on commit.
+            cur.execute("SELECT pg_advisory_xact_lock(727274)")
 
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS products (
@@ -286,6 +290,18 @@ def init_db():
 # GENERAL HELPERS
 # =====================================================
 
+def safe_equal(a, b):
+    """Constant-time comparison that is safe for non-ASCII text.
+
+    FIX: secrets.compare_digest raises TypeError for str values that
+    contain non-ASCII characters (for example an Arabic password).
+    """
+    return secrets.compare_digest(
+        str(a or "").encode("utf-8"),
+        str(b or "").encode("utf-8")
+    )
+
+
 def money(value):
     try:
         amount = Decimal(str(value).replace(",", ".").strip())
@@ -345,6 +361,41 @@ def admin_page(fn):
     return wrapper
 
 
+# FIX: simple in-memory brute-force protection for the admin login.
+LOGIN_ATTEMPTS = {}
+MAX_LOGIN_ATTEMPTS = 5
+LOGIN_WINDOW_SECONDS = 15 * 60
+
+
+def client_ip():
+    forwarded = request.headers.get("X-Forwarded-For", "")
+
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+
+    return request.remote_addr or "unknown"
+
+
+def login_is_blocked(ip):
+    now = time.time()
+
+    attempts = [
+        t for t in LOGIN_ATTEMPTS.get(ip, [])
+        if now - t < LOGIN_WINDOW_SECONDS
+    ]
+
+    if attempts:
+        LOGIN_ATTEMPTS[ip] = attempts
+    else:
+        LOGIN_ATTEMPTS.pop(ip, None)
+
+    return len(attempts) >= MAX_LOGIN_ATTEMPTS
+
+
+def record_failed_login(ip):
+    LOGIN_ATTEMPTS.setdefault(ip, []).append(time.time())
+
+
 # =====================================================
 # CSRF PROTECTION
 # =====================================================
@@ -372,7 +423,7 @@ def csrf_protect():
     if not token or not supplied:
         return "طلب غير صالح. حدّث الصفحة ثم أعد المحاولة.", 400
 
-    if not secrets.compare_digest(token, supplied):
+    if not safe_equal(token, supplied):
         return "رمز الحماية غير صحيح.", 400
 
 
@@ -589,6 +640,26 @@ def create_order(chat_id, username, product_id):
 
             if not product:
                 send(chat_id, "المنتج غير موجود.")
+                return
+
+            # FIX: ignore a repeated tap on "order now" within one minute.
+            cur.execute("""
+                SELECT id
+                FROM orders
+                WHERE user_id = %s
+                  AND product = %s
+                  AND created_at > CURRENT_TIMESTAMP - INTERVAL '60 seconds'
+                LIMIT 1
+            """, (str(chat_id), product["name"]))
+
+            recent = cur.fetchone()
+
+            if recent:
+                send(
+                    chat_id,
+                    f"طلبك رقم {recent['id']} مسجل بالفعل. "
+                    "لا حاجة لإعادة الضغط."
+                )
                 return
 
             total = money(product["price"])
@@ -876,15 +947,18 @@ def health():
 @app.route("/webhook", methods=["POST"])
 def webhook():
 
-    if WEBHOOK_SECRET:
-        supplied = request.headers.get(
-            "X-Telegram-Bot-Api-Secret-Token", ""
-        )
+    # FIX: the webhook secret is mandatory. Without it anybody who knows
+    # ADMIN_CHAT_ID could forge admin commands.
+    if not WEBHOOK_SECRET:
+        app.logger.error("WEBHOOK_SECRET is not configured")
+        return "Webhook secret is not configured", 503
 
-        if not supplied or not secrets.compare_digest(
-            supplied, WEBHOOK_SECRET
-        ):
-            return "Unauthorized", 401
+    supplied = request.headers.get(
+        "X-Telegram-Bot-Api-Secret-Token", ""
+    )
+
+    if not supplied or not safe_equal(supplied, WEBHOOK_SECRET):
+        return "Unauthorized", 401
 
     update = request.get_json(silent=True) or {}
 
@@ -1043,9 +1117,18 @@ def web_admin_login():
         if not ADMIN_PASSWORD:
             return "ADMIN_PASSWORD غير مضبوط في إعدادات الخادم.", 503
 
+        ip = client_ip()
+
+        if login_is_blocked(ip):
+            return (
+                "محاولات كثيرة. حاول مرة أخرى بعد 15 دقيقة.",
+                429
+            )
+
         password = request.form.get("password", "")
 
-        if secrets.compare_digest(password, ADMIN_PASSWORD):
+        if safe_equal(password, ADMIN_PASSWORD):
+            LOGIN_ATTEMPTS.pop(ip, None)
             session.clear()
             session["gds_admin"] = True
             session.permanent = True
@@ -1053,6 +1136,7 @@ def web_admin_login():
 
             return redirect("/admin")
 
+        record_failed_login(ip)
         return "كلمة المرور غير صحيحة.", 401
 
     if not session.get("_csrf_token"):
@@ -1976,11 +2060,14 @@ def admin_subscriptions():
                     if not 1 <= days <= 3650:
                         return "مدة التجديد غير صحيحة.", 400
 
+                    # FIX: an expired subscription is extended from today
+                    # with the same inclusive counting used at creation
+                    # (end = start + days - 1), so no extra day is added.
                     cur.execute("""
                         UPDATE subscriptions
                         SET end_date = GREATEST(
                             end_date,
-                            CURRENT_DATE
+                            CURRENT_DATE - 1
                         ) + %s,
                         status = CASE
                             WHEN start_date > CURRENT_DATE THEN 'قادم'
@@ -1992,6 +2079,18 @@ def admin_subscriptions():
 
                     if not cur.fetchone():
                         return "الاشتراك غير موجود.", 404
+
+                    # FIX: reset reminder history so a renewed subscription
+                    # receives its 7-day, 1-day and expiry reminders again.
+                    cur.execute("""
+                        DELETE FROM subscription_notifications
+                        WHERE subscription_id=%s
+                    """, (subscription_id,))
+
+                    cur.execute("""
+                        DELETE FROM subscription_notification_jobs
+                        WHERE subscription_id=%s
+                    """, (subscription_id,))
 
                 else:
                     return "إجراء غير معروف.", 400
@@ -2111,6 +2210,9 @@ def process_subscription_reminders():
     try:
 
         with con.cursor() as cur:
+            # FIX: only look at subscriptions that ended within the last
+            # 3 days or end within the next 7 days. Without the lower bound
+            # every old expired subscription received an "expired" message.
             cur.execute("""
                 SELECT
                     s.id,
@@ -2120,7 +2222,8 @@ def process_subscription_reminders():
                     s.end_date
                 FROM subscriptions s
                 WHERE s.start_date <= CURRENT_DATE
-                  AND s.end_date <= CURRENT_DATE + INTERVAL '7 days'
+                  AND s.end_date BETWEEN CURRENT_DATE - INTERVAL '3 days'
+                                     AND CURRENT_DATE + INTERVAL '7 days'
                 ORDER BY s.end_date
             """)
             subscriptions = cur.fetchall()
@@ -2268,9 +2371,7 @@ def cron_subscription_reminders():
 
     supplied = request.headers.get("X-Cron-Secret", "")
 
-    if not supplied or not secrets.compare_digest(
-        supplied, CRON_SECRET
-    ):
+    if not supplied or not safe_equal(supplied, CRON_SECRET):
         return jsonify(error="Unauthorized"), 401
 
     try:
