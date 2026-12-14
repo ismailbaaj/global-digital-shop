@@ -21,7 +21,6 @@ ADMIN_CHAT_ID = str(os.getenv("ADMIN_CHAT_ID", ""))
 WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "")
 DATABASE_URL = os.getenv("DATABASE_URL")
 
-
 CATEGORIES = [
     "الذكاء الاصطناعي",
     "التصميم والمونتاج",
@@ -31,6 +30,18 @@ CATEGORIES = [
     "الترفيه والاشتراكات",
     "البطاقات وشحن الألعاب",
     "أدوات الأعمال والإنتاجية"
+]
+
+EXPENSE_CATEGORIES = [
+    "اشتراكات وخدمات",
+    "التسويق والإعلانات",
+    "شراء المنتجات",
+    "الرواتب والأجور",
+    "الاستضافة والتقنية",
+    "العمولات والرسوم",
+    "النقل والتوصيل",
+    "مصاريف إدارية",
+    "أخرى"
 ]
 
 
@@ -76,7 +87,6 @@ def init_db():
                 )
             """)
 
-            # إضافة أعمدة المدفوعات دون حذف البيانات القديمة
             cur.execute("""
                 ALTER TABLE orders
                 ADD COLUMN IF NOT EXISTS total_amount NUMERIC(12,2)
@@ -121,6 +131,43 @@ def init_db():
                 WHERE payment_status IS NULL
             """)
 
+            # جدول المصاريف
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS expenses (
+                    id SERIAL PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    amount NUMERIC(12,2) NOT NULL
+                        CHECK (amount > 0),
+                    description TEXT,
+                    expense_date DATE NOT NULL DEFAULT CURRENT_DATE,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+
+            # سجل حركات الدفع
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS payment_transactions (
+                    id SERIAL PRIMARY KEY,
+                    order_id INTEGER NOT NULL
+                        REFERENCES orders(id) ON DELETE CASCADE,
+                    amount NUMERIC(12,2) NOT NULL,
+                    payment_method TEXT,
+                    payment_reference TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS idx_expenses_date
+                ON expenses(expense_date)
+            """)
+
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS idx_transactions_date
+                ON payment_transactions(created_at)
+            """)
+
         con.commit()
 
     finally:
@@ -128,7 +175,6 @@ def init_db():
 
 
 def money(value):
-    """تحويل المبلغ إلى Decimal مع التحقق من صحته."""
     try:
         result = Decimal(str(value).replace(",", ".").strip())
 
@@ -154,6 +200,10 @@ def payment_state(total, paid):
     return "دفع جزئي"
 
 
+def admin_required():
+    return bool(session.get("gds_admin"))
+
+
 # =========================
 # TELEGRAM BOT
 # =========================
@@ -176,7 +226,6 @@ def send(chat_id, message, keyboard=None):
             json=data,
             timeout=15
         )
-
     except requests.RequestException:
         app.logger.exception("Telegram send failed")
 
@@ -220,9 +269,7 @@ def show_products(chat_id, category):
                 WHERE category=%s
                 ORDER BY id
             """, (category,))
-
             products = cur.fetchall()
-
     finally:
         con.close()
 
@@ -253,7 +300,6 @@ def show_product(chat_id, product_id):
                 (product_id,)
             )
             product = cur.fetchone()
-
     finally:
         con.close()
 
@@ -280,12 +326,10 @@ def create_order(chat_id, username, product_id):
 
     try:
         with con.cursor() as cur:
-
             cur.execute(
                 "SELECT name, price FROM products WHERE id=%s",
                 (product_id,)
             )
-
             product = cur.fetchone()
 
             if not product:
@@ -295,20 +339,13 @@ def create_order(chat_id, username, product_id):
             try:
                 total = money(product["price"])
             except ValueError:
-                send(
-                    chat_id,
-                    "تعذر تسجيل الطلب بسبب خطأ في سعر المنتج. يرجى التواصل مع الإدارة."
-                )
+                send(chat_id, "تعذر تسجيل الطلب بسبب خطأ في السعر.")
                 return
 
             cur.execute("""
                 INSERT INTO orders(
-                    user_id,
-                    username,
-                    product,
-                    total_amount,
-                    amount_paid,
-                    payment_status
+                    user_id, username, product,
+                    total_amount, amount_paid, payment_status
                 )
                 VALUES (%s, %s, %s, %s, 0, 'غير مدفوع')
                 RETURNING id
@@ -384,7 +421,6 @@ def handle_admin(chat_id, message):
 
                     if not name or category not in CATEGORIES:
                         send(chat_id, "تحقق من اسم المنتج والقسم والسعر.")
-
                     else:
                         cur.execute("""
                             INSERT INTO products(name, category, price)
@@ -395,11 +431,7 @@ def handle_admin(chat_id, message):
                         send(chat_id, "✅ تمت إضافة المنتج بنجاح.")
 
                 except (ValueError, IndexError):
-                    send(
-                        chat_id,
-                        "الصيغة الصحيحة:\n"
-                        "/add الاسم | القسم | السعر"
-                    )
+                    send(chat_id, "الصيغة: /add الاسم | القسم | السعر")
 
             elif message.startswith("/price "):
                 try:
@@ -412,12 +444,10 @@ def handle_admin(chat_id, message):
                     )
 
                     con.commit()
-
                     send(
                         chat_id,
                         "✅ تم تحديث السعر."
-                        if cur.rowcount
-                        else "لم يتم العثور على المنتج."
+                        if cur.rowcount else "المنتج غير موجود."
                     )
 
                 except (ValueError, IndexError):
@@ -433,12 +463,10 @@ def handle_admin(chat_id, message):
                     )
 
                     con.commit()
-
                     send(
                         chat_id,
                         "✅ تم حذف المنتج."
-                        if cur.rowcount
-                        else "المنتج غير موجود."
+                        if cur.rowcount else "المنتج غير موجود."
                     )
 
                 except (ValueError, IndexError):
@@ -452,7 +480,6 @@ def handle_admin(chat_id, message):
                     f"#{p['id']} - {p['name']} - {p['price']} DZD"
                     for p in products
                 )
-
                 send(chat_id, result or "لا توجد منتجات.")
 
             elif message == "/orders":
@@ -460,7 +487,6 @@ def handle_admin(chat_id, message):
                     SELECT * FROM orders
                     ORDER BY id DESC LIMIT 30
                 """)
-
                 orders = cur.fetchall()
 
                 result = "\n".join(
@@ -468,18 +494,13 @@ def handle_admin(chat_id, message):
                     f"الدفع: {o['payment_status']}"
                     for o in orders
                 )
-
                 send(chat_id, result or "لا توجد طلبات.")
 
             elif message.startswith("/done ") or message.startswith("/reject "):
                 try:
                     command, order_id = message.split(maxsplit=1)
 
-                    status = (
-                        "مكتمل"
-                        if command == "/done"
-                        else "مرفوض"
-                    )
+                    status = "مكتمل" if command == "/done" else "مرفوض"
 
                     cur.execute("""
                         UPDATE orders
@@ -492,12 +513,8 @@ def handle_admin(chat_id, message):
                     con.commit()
 
                     if order:
-                        send(
-                            order["user_id"],
-                            f"تم تحديث طلبك رقم {order_id}: {status}"
-                        )
+                        send(order["user_id"], f"تم تحديث طلبك رقم {order_id}: {status}")
                         send(chat_id, f"✅ تم تحديث الطلب إلى: {status}")
-
                     else:
                         send(chat_id, "رقم الطلب غير موجود.")
 
@@ -529,7 +546,6 @@ def health():
 
     except Exception:
         app.logger.exception("Database health check failed")
-
         return jsonify({
             "status": "error",
             "database": "disconnected"
@@ -545,8 +561,7 @@ def webhook():
 
     if WEBHOOK_SECRET:
         secret = request.headers.get(
-            "X-Telegram-Bot-Api-Secret-Token",
-            ""
+            "X-Telegram-Bot-Api-Secret-Token", ""
         )
 
         if secret != WEBHOOK_SECRET:
@@ -556,7 +571,6 @@ def webhook():
 
     if "callback_query" in update:
         query = update["callback_query"]
-
         chat_id = query["message"]["chat"]["id"]
         data = query["data"]
         username = query.get("from", {}).get("username", "")
@@ -571,7 +585,6 @@ def webhook():
 
             if data.startswith("cat:"):
                 index = int(data.split(":")[1])
-
                 if 0 <= index < len(CATEGORIES):
                     show_products(chat_id, CATEGORIES[index])
 
@@ -579,11 +592,7 @@ def webhook():
                 show_product(chat_id, int(data.split(":")[1]))
 
             elif data.startswith("order:"):
-                create_order(
-                    chat_id,
-                    username,
-                    int(data.split(":")[1])
-                )
+                create_order(chat_id, username, int(data.split(":")[1]))
 
         except Exception:
             app.logger.exception("Callback processing failed")
@@ -615,7 +624,6 @@ def webhook():
 
         elif text == "📦 طلباتي":
             con = db()
-
             try:
                 with con.cursor() as cur:
                     cur.execute("""
@@ -624,9 +632,7 @@ def webhook():
                         WHERE user_id=%s
                         ORDER BY id DESC
                     """, (str(chat_id),))
-
                     orders = cur.fetchall()
-
             finally:
                 con.close()
 
@@ -646,11 +652,7 @@ def webhook():
             send(chat_id, "للتواصل مع الإدارة، أرسل رسالتك هنا.")
 
         else:
-            send(
-                chat_id,
-                "استخدم أزرار القائمة للمتابعة.",
-                main_menu()
-            )
+            send(chat_id, "استخدم أزرار القائمة للمتابعة.", main_menu())
 
     except Exception:
         app.logger.exception("Message processing failed")
@@ -685,31 +687,18 @@ def web_admin_login():
     <meta charset="UTF-8">
     <title>GDS Admin Login</title>
     <style>
-    body{
-        margin:0;background:#101e36;font-family:Arial;
-        display:grid;place-items:center;min-height:100vh
-    }
-    .login{
-        background:white;padding:35px;border-radius:16px;
-        width:85%;max-width:360px;text-align:center
-    }
+    body{margin:0;background:#101e36;font-family:Arial;display:grid;place-items:center;min-height:100vh}
+    .login{background:white;padding:35px;border-radius:16px;width:85%;max-width:360px;text-align:center}
     h2{color:#142743}
-    input,button{
-        width:100%;padding:13px;margin-top:14px;
-        border-radius:8px;box-sizing:border-box
-    }
+    input,button{width:100%;padding:13px;margin-top:14px;border-radius:8px;box-sizing:border-box}
     input{border:1px solid #ddd}
-    button{
-        border:0;background:#bd9140;color:white;
-        font-weight:bold;cursor:pointer
-    }
+    button{border:0;background:#bd9140;color:white;font-weight:bold;cursor:pointer}
     </style>
     <div class="login">
       <h2>GLOBAL DIGITAL SHOP</h2>
       <h3>تسجيل دخول الإدارة</h3>
       <form method="post">
-        <input type="password" name="password"
-               placeholder="كلمة المرور" required>
+        <input type="password" name="password" placeholder="كلمة المرور" required>
         <button type="submit">دخول</button>
       </form>
     </div>
@@ -730,7 +719,7 @@ def web_admin_logout():
 @app.route("/admin", methods=["GET", "POST"])
 def web_admin():
 
-    if not session.get("gds_admin"):
+    if not admin_required():
         return redirect("/admin/login")
 
     con = db()
@@ -739,7 +728,6 @@ def web_admin():
         with con.cursor() as cur:
 
             if request.method == "POST":
-
                 action = request.form.get("action")
 
                 if action == "add":
@@ -768,10 +756,7 @@ def web_admin():
                         SET name=%s, category=%s, price=%s
                         WHERE id=%s
                     """, (
-                        name,
-                        category,
-                        str(price),
-                        request.form.get("id")
+                        name, category, str(price), request.form.get("id")
                     ))
 
                 elif action == "delete":
@@ -781,48 +766,49 @@ def web_admin():
                     )
 
                 elif action == "status":
-                    allowed = [
-                        "جديد",
-                        "قيد المعالجة",
-                        "مكتمل",
-                        "مرفوض"
-                    ]
-
+                    allowed = ["جديد", "قيد المعالجة", "مكتمل", "مرفوض"]
                     status = request.form.get("status")
 
                     if status not in allowed:
                         return "حالة الطلب غير صحيحة", 400
 
                     cur.execute("""
-                        UPDATE orders
-                        SET status=%s
-                        WHERE id=%s
+                        UPDATE orders SET status=%s WHERE id=%s
                     """, (status, request.form.get("id")))
 
                 elif action == "payment":
                     total = money(request.form.get("total_amount", ""))
                     paid = money(request.form.get("amount_paid", ""))
 
-                    method = request.form.get(
-                        "payment_method", ""
-                    ).strip()
-
-                    reference = request.form.get(
-                        "payment_reference", ""
-                    ).strip()
+                    method = request.form.get("payment_method", "").strip()
+                    reference = request.form.get("payment_reference", "").strip()
+                    order_id = request.form.get("id")
 
                     if paid > total:
-                        return "المبلغ المدفوع لا يمكن أن يتجاوز المبلغ الإجمالي.", 400
+                        return "المبلغ المدفوع لا يمكن أن يتجاوز الإجمالي.", 400
 
                     if not method:
                         return "يرجى تحديد طريقة الدفع.", 400
 
-                    state = payment_state(total, paid)
+                    # قراءة المبلغ السابق
+                    cur.execute("""
+                        SELECT amount_paid
+                        FROM orders
+                        WHERE id=%s
+                        FOR UPDATE
+                    """, (order_id,))
+
+                    old_order = cur.fetchone()
+
+                    if not old_order:
+                        return "الطلب غير موجود.", 404
+
+                    old_paid = old_order["amount_paid"] or Decimal("0")
+                    difference = paid - old_paid
 
                     cur.execute("""
                         UPDATE orders
-                        SET
-                            total_amount=%s,
+                        SET total_amount=%s,
                             amount_paid=%s,
                             payment_method=%s,
                             payment_reference=%s,
@@ -830,16 +816,22 @@ def web_admin():
                             payment_updated_at=CURRENT_TIMESTAMP
                         WHERE id=%s
                     """, (
-                        total,
-                        paid,
-                        method,
-                        reference or None,
-                        state,
-                        request.form.get("id")
+                        total, paid, method, reference or None,
+                        payment_state(total, paid), order_id
                     ))
 
-                    if cur.rowcount == 0:
-                        return "الطلب غير موجود.", 404
+                    # تسجيل الفرق في سجل الحركات
+                    if difference != 0:
+                        cur.execute("""
+                            INSERT INTO payment_transactions(
+                                order_id, amount, payment_method,
+                                payment_reference
+                            )
+                            VALUES (%s, %s, %s, %s)
+                        """, (
+                            order_id, difference, method,
+                            reference or None
+                        ))
 
                 con.commit()
                 return redirect("/admin")
@@ -848,10 +840,8 @@ def web_admin():
             products = cur.fetchall()
 
             cur.execute("""
-                SELECT *
-                FROM orders
-                ORDER BY id DESC
-                LIMIT 100
+                SELECT * FROM orders
+                ORDER BY id DESC LIMIT 100
             """)
             orders = cur.fetchall()
 
@@ -862,15 +852,13 @@ def web_admin():
             order_count = cur.fetchone()["total"]
 
             cur.execute("""
-                SELECT
-                    COALESCE(SUM(amount_paid), 0) AS collected
+                SELECT COALESCE(SUM(amount_paid), 0) AS collected
                 FROM orders
             """)
             collected = cur.fetchone()["collected"]
 
             cur.execute("""
-                SELECT COUNT(*) AS total
-                FROM orders
+                SELECT COUNT(*) AS total FROM orders
                 WHERE payment_status='مدفوع بالكامل'
             """)
             paid_count = cur.fetchone()["total"]
@@ -904,7 +892,6 @@ DASHBOARD_HTML = """
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Global Digital Shop | Admin</title>
-
 <style>
 *{box-sizing:border-box}
 body{margin:0;font-family:Arial;background:#f4f6fa;color:#26334a}
@@ -952,10 +939,8 @@ input,select,button{width:100%;margin:5px 0}
 }
 </style>
 </head>
-
 <body>
 <div class="layout">
-
 <aside class="sidebar">
 <div class="brand">GDS<small>GLOBAL DIGITAL SHOP</small></div>
 <nav class="nav">
@@ -964,11 +949,12 @@ input,select,button{width:100%;margin:5px 0}
 <a href="#products">المنتجات</a>
 <a href="#orders">الطلبات والمدفوعات</a>
 <a href="/admin/customers">إدارة الزبائن</a>
+<a href="/admin/finance">الإدارة المالية</a>
+<a href="/admin/expenses">إدارة المصاريف</a>
 </nav>
 </aside>
 
 <main class="main">
-
 <div class="topbar">
 <div>
 <h1>لوحة إدارة المتجر</h1>
@@ -1031,12 +1017,9 @@ input,select,button{width:100%;margin:5px 0}
 
 <section id="orders" class="card">
 <h2>الطلبات وإدارة المدفوعات</h2>
-
 {% for o in orders %}
 <div class="order">
-
 <strong>#{{o.id}} — {{o.product}}</strong>
-
 <p>الزبون: {{o.username or 'بدون اسم'}}</p>
 <p>Telegram ID: {{o.user_id}}</p>
 <p>حالة الطلب: <span class="badge">{{o.status}}</span></p>
@@ -1054,45 +1037,29 @@ input,select,button{width:100%;margin:5px 0}
 
 <div class="payment">
 <h3>بيانات الدفع</h3>
-
-<p>المبلغ الإجمالي:
-<strong>{{o.total_amount if o.total_amount is not none else 'غير محدد'}}</strong> DZD
-</p>
-
-<p>المبلغ المدفوع:
-<strong>{{o.amount_paid or 0}}</strong> DZD
-</p>
-
+<p>المبلغ الإجمالي: <strong>{{o.total_amount if o.total_amount is not none else 'غير محدد'}}</strong> DZD</p>
+<p>المبلغ المدفوع: <strong>{{o.amount_paid or 0}}</strong> DZD</p>
 <p>المتبقي:
 <strong>
 {% if o.total_amount is not none %}
 {{o.total_amount - (o.amount_paid or 0)}}
-{% else %}
-غير محدد
-{% endif %}
-</strong> DZD
-</p>
-
+{% else %}غير محدد{% endif %}
+</strong> DZD</p>
 <p>حالة الدفع: <span class="badge">{{o.payment_status or 'غير مدفوع'}}</span></p>
 <p>طريقة الدفع: {{o.payment_method or 'غير محددة'}}</p>
 
 <form method="post">
 <input type="hidden" name="action" value="payment">
 <input type="hidden" name="id" value="{{o.id}}">
-
 <div class="payment-grid">
 <div>
 <label>المبلغ الإجمالي (DZD)</label>
-<input name="total_amount" type="number" min="0" step="0.01"
-value="{{o.total_amount if o.total_amount is not none else ''}}" required>
+<input name="total_amount" type="number" min="0" step="0.01" value="{{o.total_amount if o.total_amount is not none else ''}}" required>
 </div>
-
 <div>
 <label>المبلغ المدفوع (DZD)</label>
-<input name="amount_paid" type="number" min="0" step="0.01"
-value="{{o.amount_paid or 0}}" required>
+<input name="amount_paid" type="number" min="0" step="0.01" value="{{o.amount_paid or 0}}" required>
 </div>
-
 <div>
 <label>طريقة الدفع</label>
 <select name="payment_method" required>
@@ -1102,27 +1069,21 @@ value="{{o.amount_paid or 0}}" required>
 {% endfor %}
 </select>
 </div>
-
 <div>
 <label>مرجع الدفع (اختياري)</label>
 <input name="payment_reference" value="{{o.payment_reference or ''}}" placeholder="رقم العملية أو المرجع">
 </div>
 </div>
-
 <button class="gold" type="submit">حفظ وتأكيد بيانات الدفع</button>
 </form>
 
-<a class="invoice-link" href="/admin/invoices/{{o.id}}" target="_blank">
-عرض الفاتورة / طباعتها
-</a>
-
+<a class="invoice-link" href="/admin/invoices/{{o.id}}" target="_blank">عرض الفاتورة / طباعتها</a>
 </div>
 </div>
 {% else %}
 <div class="empty">لا توجد طلبات حالياً.</div>
 {% endfor %}
 </section>
-
 </main>
 </div>
 </body>
@@ -1137,19 +1098,14 @@ value="{{o.amount_paid or 0}}" required>
 @app.route("/admin/invoices/<int:order_id>")
 def admin_invoice(order_id):
 
-    if not session.get("gds_admin"):
+    if not admin_required():
         return redirect("/admin/login")
 
     con = db()
 
     try:
         with con.cursor() as cur:
-            cur.execute("""
-                SELECT *
-                FROM orders
-                WHERE id=%s
-            """, (order_id,))
-
+            cur.execute("SELECT * FROM orders WHERE id=%s", (order_id,))
             order = cur.fetchone()
 
         if not order:
@@ -1169,18 +1125,13 @@ def admin_invoice(order_id):
         <style>
         body{font-family:Arial;background:#f1f3f7;padding:20px;color:#24334b}
         .invoice{max-width:720px;margin:auto;background:white;padding:30px;border-radius:14px}
-        h1{color:#142743}
-        .gold{color:#bd9140}
+        h1{color:#142743}.gold{color:#bd9140}
         table{width:100%;border-collapse:collapse;margin-top:25px}
         td,th{padding:13px;border-bottom:1px solid #ddd;text-align:right}
         .total{font-size:20px;font-weight:bold}
         button{padding:12px 20px;background:#142743;color:white;border:0;border-radius:8px;cursor:pointer}
         .footer{margin-top:35px;color:#777;font-size:13px}
-        @media print{
-        body{background:white;padding:0}
-        .invoice{box-shadow:none}
-        .no-print{display:none}
-        }
+        @media print{body{background:white;padding:0}.invoice{box-shadow:none}.no-print{display:none}}
         </style>
         </head>
         <body>
@@ -1193,15 +1144,10 @@ def admin_invoice(order_id):
         <h3>بيانات الزبون</h3>
         <p>اسم المستخدم: {{o.username or 'بدون اسم مستخدم'}}</p>
         <p>Telegram ID: {{o.user_id}}</p>
-
         <table>
         <tr><th>المنتج</th><th>المبلغ</th></tr>
-        <tr>
-        <td>{{o.product}}</td>
-        <td>{{total if total is not none else 'غير محدد'}} DZD</td>
-        </tr>
+        <tr><td>{{o.product}}</td><td>{{total if total is not none else 'غير محدد'}} DZD</td></tr>
         </table>
-
         <h3>تفاصيل الدفع</h3>
         <p>المبلغ الإجمالي: {{total if total is not none else 'غير محدد'}} DZD</p>
         <p>المبلغ المدفوع: {{paid}} DZD</p>
@@ -1209,15 +1155,9 @@ def admin_invoice(order_id):
         <p>طريقة الدفع: {{o.payment_method or 'غير محددة'}}</p>
         <p>مرجع الدفع: {{o.payment_reference or 'غير متوفر'}}</p>
         <p>حالة الدفع: <strong>{{o.payment_status or 'غير مدفوع'}}</strong></p>
-
         <hr>
         <p class="total">حالة الطلب: {{o.status}}</p>
-
-        <div class="footer">
-        Global Digital Shop<br>
-        شكراً لثقتكم بنا.
-        </div>
-
+        <div class="footer">Global Digital Shop<br>شكراً لثقتكم بنا.</div>
         <p class="no-print">
         <button onclick="window.print()">طباعة الفاتورة / حفظ PDF</button>
         <button onclick="window.close()">إغلاق</button>
@@ -1238,7 +1178,7 @@ def admin_invoice(order_id):
 @app.route("/admin/customers")
 def admin_customers():
 
-    if not session.get("gds_admin"):
+    if not admin_required():
         return redirect("/admin/login")
 
     search_text = request.args.get("search", "").strip()
@@ -1246,7 +1186,6 @@ def admin_customers():
 
     try:
         with con.cursor() as cur:
-
             if search_text:
                 pattern = f"%{search_text}%"
 
@@ -1255,9 +1194,7 @@ def admin_customers():
                         user_id,
                         (ARRAY_AGG(username ORDER BY created_at DESC))[1] AS username,
                         COUNT(*) AS total_orders,
-                        COUNT(*) FILTER (
-                            WHERE status='مكتمل'
-                        ) AS completed_orders,
+                        COUNT(*) FILTER (WHERE status='مكتمل') AS completed_orders,
                         MAX(created_at) AS last_order
                     FROM orders
                     WHERE COALESCE(username,'') ILIKE %s
@@ -1265,16 +1202,13 @@ def admin_customers():
                     GROUP BY user_id
                     ORDER BY MAX(created_at) DESC NULLS LAST
                 """, (pattern, pattern))
-
             else:
                 cur.execute("""
                     SELECT
                         user_id,
                         (ARRAY_AGG(username ORDER BY created_at DESC))[1] AS username,
                         COUNT(*) AS total_orders,
-                        COUNT(*) FILTER (
-                            WHERE status='مكتمل'
-                        ) AS completed_orders,
+                        COUNT(*) FILTER (WHERE status='مكتمل') AS completed_orders,
                         MAX(created_at) AS last_order
                     FROM orders
                     GROUP BY user_id
@@ -1294,8 +1228,7 @@ def admin_customers():
         body{background:#101827;color:white;font-family:Arial;padding:20px;margin:0}
         .container{max-width:900px;margin:auto}
         .card{background:#1d293b;padding:18px;margin:12px 0;border-radius:12px;overflow-wrap:anywhere}
-        h2{color:#f5c451}
-        a{color:#f5c451;text-decoration:none}
+        h2{color:#f5c451}a{color:#f5c451;text-decoration:none}
         .btn{display:inline-block;background:#d6a83e;color:#111;padding:10px 14px;border-radius:7px;font-weight:bold;margin-top:8px}
         .search-box{display:flex;gap:10px;margin:20px 0;flex-wrap:wrap}
         .search-box input{flex:1;min-width:200px;padding:13px;border:0;border-radius:8px}
@@ -1307,13 +1240,11 @@ def admin_customers():
         <div class="container">
         <h2>إدارة الزبائن</h2>
         <p class="muted">عدد النتائج: {{customers|length}}</p>
-
         <form method="get" class="search-box">
         <input name="search" value="{{search_text}}" placeholder="ابحث باسم الزبون أو Telegram ID">
         <button>بحث</button>
         <a href="/admin/customers">إلغاء البحث</a>
         </form>
-
         {% for c in customers %}
         <div class="card">
         <h3>{{c.username or 'بدون اسم مستخدم'}}</h3>
@@ -1326,7 +1257,6 @@ def admin_customers():
         {% else %}
         <div class="card">لا يوجد زبائن مطابقون لعملية البحث.</div>
         {% endfor %}
-
         <p><a href="/admin">العودة إلى لوحة الإدارة</a></p>
         </div>
         </body>
@@ -1337,28 +1267,21 @@ def admin_customers():
         con.close()
 
 
-# =========================
-# CUSTOMER PURCHASE HISTORY
-# =========================
-
 @app.route("/admin/customers/<user_id>")
 def admin_customer_details(user_id):
 
-    if not session.get("gds_admin"):
+    if not admin_required():
         return redirect("/admin/login")
 
     con = db()
 
     try:
         with con.cursor() as cur:
-
             cur.execute("""
                 SELECT
                     (ARRAY_AGG(username ORDER BY created_at DESC))[1] AS username,
                     COUNT(*) AS total_orders,
-                    COUNT(*) FILTER (
-                        WHERE status='مكتمل'
-                    ) AS completed_orders
+                    COUNT(*) FILTER (WHERE status='مكتمل') AS completed_orders
                 FROM orders
                 WHERE user_id=%s
                 GROUP BY user_id
@@ -1370,8 +1293,7 @@ def admin_customer_details(user_id):
                 return "الزبون غير موجود", 404
 
             cur.execute("""
-                SELECT *
-                FROM orders
+                SELECT * FROM orders
                 WHERE user_id=%s
                 ORDER BY created_at DESC NULLS LAST, id DESC
             """, (user_id,))
@@ -1389,23 +1311,19 @@ def admin_customer_details(user_id):
         body{background:#101827;color:white;font-family:Arial;padding:20px;margin:0}
         .container{max-width:800px;margin:auto}
         .card{background:#1d293b;padding:17px;margin:12px 0;border-radius:12px;overflow-wrap:anywhere}
-        h2{color:#f5c451}
-        a{color:#f5c451}
+        h2{color:#f5c451}a{color:#f5c451}
         </style>
         </head>
         <body>
         <div class="container">
         <h2>سجل مشتريات الزبون</h2>
-
         <div class="card">
         <p>اسم المستخدم: {{customer.username or 'بدون اسم مستخدم'}}</p>
         <p>Telegram ID: {{user_id}}</p>
         <p>إجمالي الطلبات: {{customer.total_orders}}</p>
         <p>الطلبات المكتملة: {{customer.completed_orders}}</p>
         </div>
-
         <h3>الطلبات والمدفوعات</h3>
-
         {% for o in orders %}
         <div class="card">
         <p>رقم الطلب: {{o.id}}</p>
@@ -1420,7 +1338,6 @@ def admin_customer_details(user_id):
         {% else %}
         <p>لا توجد طلبات.</p>
         {% endfor %}
-
         <p><a href="/admin/customers">العودة إلى قائمة الزبائن</a></p>
         </div>
         </body>
@@ -1429,6 +1346,474 @@ def admin_customer_details(user_id):
 
     finally:
         con.close()
+
+
+# =========================
+# FINANCIAL MANAGEMENT
+# =========================
+
+@app.route("/admin/finance")
+def admin_finance():
+
+    if not admin_required():
+        return redirect("/admin/login")
+
+    con = db()
+
+    try:
+        with con.cursor() as cur:
+
+            # إجمالي المبالغ المستلمة الحالية من الطلبات
+            cur.execute("""
+                SELECT COALESCE(SUM(amount_paid), 0) AS total
+                FROM orders
+            """)
+            total_revenue = cur.fetchone()["total"]
+
+            # إجمالي المصاريف
+            cur.execute("""
+                SELECT COALESCE(SUM(amount), 0) AS total
+                FROM expenses
+            """)
+            total_expenses = cur.fetchone()["total"]
+
+            # صافي الربح
+            net_profit = total_revenue - total_expenses
+
+            # إيرادات الشهر الحالي من سجل الحركات
+            cur.execute("""
+                SELECT COALESCE(SUM(amount), 0) AS total
+                FROM payment_transactions
+                WHERE amount > 0
+                  AND date_trunc('month', created_at) =
+                      date_trunc('month', CURRENT_DATE)
+            """)
+            monthly_revenue = cur.fetchone()["total"]
+
+            # مصاريف الشهر الحالي
+            cur.execute("""
+                SELECT COALESCE(SUM(amount), 0) AS total
+                FROM expenses
+                WHERE date_trunc('month', expense_date) =
+                      date_trunc('month', CURRENT_DATE)
+            """)
+            monthly_expenses = cur.fetchone()["total"]
+
+            monthly_profit = monthly_revenue - monthly_expenses
+
+            # إيرادات اليوم من سجل الحركات
+            cur.execute("""
+                SELECT COALESCE(SUM(amount), 0) AS total
+                FROM payment_transactions
+                WHERE amount > 0
+                  AND created_at::date = CURRENT_DATE
+            """)
+            daily_revenue = cur.fetchone()["total"]
+
+            # مصاريف اليوم
+            cur.execute("""
+                SELECT COALESCE(SUM(amount), 0) AS total
+                FROM expenses
+                WHERE expense_date = CURRENT_DATE
+            """)
+            daily_expenses = cur.fetchone()["total"]
+
+            daily_profit = daily_revenue - daily_expenses
+
+            # أحدث المصاريف
+            cur.execute("""
+                SELECT * FROM expenses
+                ORDER BY expense_date DESC, id DESC
+                LIMIT 10
+            """)
+            recent_expenses = cur.fetchall()
+
+            # التقرير الشهري
+            cur.execute("""
+                SELECT
+                    TO_CHAR(month_date, 'YYYY-MM') AS month,
+                    revenue,
+                    expenses,
+                    revenue - expenses AS profit
+                FROM (
+                    SELECT
+                        date_trunc('month', created_at)::date AS month_date,
+                        SUM(amount) FILTER (WHERE amount > 0) AS revenue,
+                        0::numeric AS expenses
+                    FROM payment_transactions
+                    GROUP BY date_trunc('month', created_at)
+
+                    UNION ALL
+
+                    SELECT
+                        date_trunc('month', expense_date)::date AS month_date,
+                        0::numeric AS revenue,
+                        SUM(amount) AS expenses
+                    FROM expenses
+                    GROUP BY date_trunc('month', expense_date)
+                ) AS combined
+                GROUP BY month_date
+                ORDER BY month_date DESC
+                LIMIT 12
+            """)
+            monthly_rows = cur.fetchall()
+
+        return render_template_string(FINANCE_HTML,
+            total_revenue=total_revenue,
+            total_expenses=total_expenses,
+            net_profit=net_profit,
+            monthly_revenue=monthly_revenue,
+            monthly_expenses=monthly_expenses,
+            monthly_profit=monthly_profit,
+            daily_revenue=daily_revenue,
+            daily_expenses=daily_expenses,
+            daily_profit=daily_profit,
+            recent_expenses=recent_expenses,
+            monthly_rows=monthly_rows
+        )
+
+    finally:
+        con.close()
+
+
+FINANCE_HTML = """
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>الإدارة المالية - GDS</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f5f9;color:#26334a;font-family:Arial}
+.container{max-width:1100px;margin:auto;padding:20px}
+h1,h2{color:#142743}
+a{text-decoration:none}
+.nav a{display:inline-block;background:#142743;color:white;padding:11px 15px;border-radius:8px;margin:4px}
+.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:20px 0}
+.card{background:white;padding:18px;border-radius:12px;border:1px solid #e5eaf1}
+.card span{color:#748197;font-size:13px}
+.card strong{display:block;margin-top:12px;font-size:24px;color:#bd9140;overflow-wrap:anywhere}
+table{width:100%;border-collapse:collapse;background:white;margin-top:12px}
+td,th{padding:12px;border-bottom:1px solid #e5eaf1;text-align:right}
+th{background:#142743;color:white}
+.section{background:white;padding:18px;border-radius:12px;margin-top:20px;overflow-x:auto}
+@media(max-width:700px){.cards{grid-template-columns:1fr 1fr}.container{padding:12px}}
+</style>
+</head>
+<body>
+<div class="container">
+<h1>الإدارة المالية</h1>
+<p>Global Digital Shop — Financial Management</p>
+
+<div class="nav">
+<a href="/admin">لوحة الإدارة</a>
+<a href="/admin/expenses">إدارة المصاريف</a>
+<a href="/admin/finance">التقارير المالية</a>
+</div>
+
+<h2>الملخص المالي العام</h2>
+<div class="cards">
+<div class="card"><span>إجمالي الإيرادات المسجلة (DZD)</span><strong>{{total_revenue}}</strong></div>
+<div class="card"><span>إجمالي المصاريف (DZD)</span><strong>{{total_expenses}}</strong></div>
+<div class="card"><span>صافي الربح التقديري (DZD)</span><strong>{{net_profit}}</strong></div>
+</div>
+
+<h2>ملخص اليوم</h2>
+<div class="cards">
+<div class="card"><span>إيرادات اليوم من سجل الدفع</span><strong>{{daily_revenue}}</strong></div>
+<div class="card"><span>مصاريف اليوم</span><strong>{{daily_expenses}}</strong></div>
+<div class="card"><span>صافي اليوم</span><strong>{{daily_profit}}</strong></div>
+</div>
+
+<h2>ملخص الشهر الحالي</h2>
+<div class="cards">
+<div class="card"><span>إيرادات الشهر من سجل الدفع</span><strong>{{monthly_revenue}}</strong></div>
+<div class="card"><span>مصاريف الشهر</span><strong>{{monthly_expenses}}</strong></div>
+<div class="card"><span>صافي الشهر</span><strong>{{monthly_profit}}</strong></div>
+</div>
+
+<div class="section">
+<h2>التقرير الشهري</h2>
+<p>الإيرادات هنا مبنية على حركات الدفع المسجلة منذ تفعيل سجل الحركات.</p>
+<table>
+<tr><th>الشهر</th><th>الإيرادات</th><th>المصاريف</th><th>الصافي</th></tr>
+{% for r in monthly_rows %}
+<tr>
+<td>{{r.month}}</td>
+<td>{{r.revenue}}</td>
+<td>{{r.expenses}}</td>
+<td>{{r.profit}}</td>
+</tr>
+{% else %}
+<tr><td colspan="4">لا توجد بيانات شهرية مسجلة بعد.</td></tr>
+{% endfor %}
+</table>
+</div>
+
+<div class="section">
+<h2>أحدث المصاريف</h2>
+<table>
+<tr><th>البيان</th><th>التصنيف</th><th>المبلغ</th><th>التاريخ</th></tr>
+{% for e in recent_expenses %}
+<tr>
+<td>{{e.title}}</td>
+<td>{{e.category}}</td>
+<td>{{e.amount}}</td>
+<td>{{e.expense_date}}</td>
+</tr>
+{% else %}
+<tr><td colspan="4">لا توجد مصاريف مسجلة.</td></tr>
+{% endfor %}
+</table>
+</div>
+</div>
+</body>
+</html>
+"""
+
+
+# =========================
+# EXPENSE MANAGEMENT
+# =========================
+
+@app.route("/admin/expenses", methods=["GET", "POST"])
+def admin_expenses():
+
+    if not admin_required():
+        return redirect("/admin/login")
+
+    con = db()
+
+    try:
+        with con.cursor() as cur:
+
+            if request.method == "POST":
+                action = request.form.get("action")
+
+                if action == "add":
+                    title = request.form.get("title", "").strip()
+                    category = request.form.get("category", "")
+                    amount = money(request.form.get("amount", ""))
+                    description = request.form.get("description", "").strip()
+                    expense_date = request.form.get("expense_date", "")
+
+                    if not title:
+                        return "يرجى إدخال اسم المصروف.", 400
+
+                    if category not in EXPENSE_CATEGORIES:
+                        return "تصنيف المصروف غير صحيح.", 400
+
+                    if amount <= 0:
+                        return "يجب أن يكون مبلغ المصروف أكبر من صفر.", 400
+
+                    if expense_date:
+                        cur.execute("""
+                            INSERT INTO expenses(
+                                title, category, amount,
+                                description, expense_date
+                            )
+                            VALUES (%s, %s, %s, %s, %s)
+                        """, (
+                            title, category, amount,
+                            description or None, expense_date
+                        ))
+                    else:
+                        cur.execute("""
+                            INSERT INTO expenses(
+                                title, category, amount, description
+                            )
+                            VALUES (%s, %s, %s, %s)
+                        """, (
+                            title, category, amount,
+                            description or None
+                        ))
+
+                elif action == "delete":
+                    cur.execute("""
+                        DELETE FROM expenses WHERE id=%s
+                    """, (request.form.get("id"),))
+
+                elif action == "edit":
+                    title = request.form.get("title", "").strip()
+                    category = request.form.get("category", "")
+                    amount = money(request.form.get("amount", ""))
+                    description = request.form.get("description", "").strip()
+                    expense_date = request.form.get("expense_date", "")
+
+                    if not title or category not in EXPENSE_CATEGORIES:
+                        return "تحقق من بيانات المصروف.", 400
+
+                    if amount <= 0:
+                        return "يجب أن يكون المبلغ أكبر من صفر.", 400
+
+                    cur.execute("""
+                        UPDATE expenses
+                        SET title=%s, category=%s, amount=%s,
+                            description=%s, expense_date=%s
+                        WHERE id=%s
+                    """, (
+                        title, category, amount,
+                        description or None, expense_date,
+                        request.form.get("id")
+                    ))
+
+                con.commit()
+                return redirect("/admin/expenses")
+
+            cur.execute("""
+                SELECT * FROM expenses
+                ORDER BY expense_date DESC, id DESC
+            """)
+            expenses = cur.fetchall()
+
+            cur.execute("""
+                SELECT COALESCE(SUM(amount), 0) AS total
+                FROM expenses
+            """)
+            total_expenses = cur.fetchone()["total"]
+
+        return render_template_string(EXPENSES_HTML,
+            expenses=expenses,
+            categories=EXPENSE_CATEGORIES,
+            total_expenses=total_expenses
+        )
+
+    except ValueError as e:
+        con.rollback()
+        return str(e), 400
+
+    finally:
+        con.close()
+
+
+EXPENSES_HTML = """
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>إدارة المصاريف - GDS</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f5f9;color:#26334a;font-family:Arial}
+.container{max-width:1000px;margin:auto;padding:20px}
+h1,h2{color:#142743}
+.card{background:white;border:1px solid #e5eaf1;border-radius:12px;padding:18px;margin:15px 0}
+.nav a{display:inline-block;background:#142743;color:white;padding:11px 15px;border-radius:8px;margin:4px;text-decoration:none}
+input,select,textarea{width:100%;padding:12px;margin:7px 0;border:1px solid #dce2eb;border-radius:8px;font-size:14px}
+button{padding:11px 15px;background:#142743;color:white;border:0;border-radius:8px;cursor:pointer;font-weight:bold}
+.gold{background:#bd9140}
+.danger{background:#a83e43}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.expense{background:white;border:1px solid #e5eaf1;border-radius:12px;padding:15px;margin:12px 0;overflow-wrap:anywhere}
+.expense form{margin-top:8px}
+.total{font-size:23px;color:#bd9140;font-weight:bold}
+@media(max-width:650px){.grid{grid-template-columns:1fr}.container{padding:12px}}
+</style>
+</head>
+<body>
+<div class="container">
+<h1>إدارة المصاريف</h1>
+<p>Global Digital Shop — Expense Management</p>
+
+<div class="nav">
+<a href="/admin">لوحة الإدارة</a>
+<a href="/admin/finance">التقارير المالية</a>
+<a href="/admin/customers">إدارة الزبائن</a>
+</div>
+
+<div class="card">
+<h2>إجمالي المصاريف المسجلة</h2>
+<div class="total">{{total_expenses}} DZD</div>
+</div>
+
+<div class="card">
+<h2>إضافة مصروف جديد</h2>
+<form method="post">
+<input type="hidden" name="action" value="add">
+
+<label>اسم المصروف</label>
+<input name="title" placeholder="مثال: اشتراك خدمة رقمية" required>
+
+<div class="grid">
+<div>
+<label>التصنيف</label>
+<select name="category" required>
+{% for c in categories %}
+<option value="{{c}}">{{c}}</option>
+{% endfor %}
+</select>
+</div>
+<div>
+<label>المبلغ بالدينار</label>
+<input name="amount" type="number" min="0.01" step="0.01" required>
+</div>
+</div>
+
+<label>تاريخ المصروف</label>
+<input name="expense_date" type="date">
+
+<label>ملاحظات</label>
+<textarea name="description" rows="3" placeholder="تفاصيل إضافية اختيارية"></textarea>
+
+<button class="gold" type="submit">حفظ المصروف</button>
+</form>
+</div>
+
+<h2>سجل المصاريف</h2>
+
+{% for e in expenses %}
+<div class="expense">
+<strong>#{{e.id}} — {{e.title}}</strong>
+<p>التصنيف: {{e.category}}</p>
+<p>المبلغ: <strong>{{e.amount}} DZD</strong></p>
+<p>التاريخ: {{e.expense_date}}</p>
+<p>الملاحظات: {{e.description or 'لا توجد ملاحظات'}}</p>
+
+<details>
+<summary>تعديل المصروف</summary>
+<form method="post">
+<input type="hidden" name="action" value="edit">
+<input type="hidden" name="id" value="{{e.id}}">
+
+<label>اسم المصروف</label>
+<input name="title" value="{{e.title}}" required>
+
+<label>التصنيف</label>
+<select name="category" required>
+{% for c in categories %}
+<option value="{{c}}" {% if c==e.category %}selected{% endif %}>{{c}}</option>
+{% endfor %}
+</select>
+
+<label>المبلغ</label>
+<input name="amount" type="number" min="0.01" step="0.01" value="{{e.amount}}" required>
+
+<label>التاريخ</label>
+<input name="expense_date" type="date" value="{{e.expense_date}}" required>
+
+<label>ملاحظات</label>
+<textarea name="description" rows="2">{{e.description or ''}}</textarea>
+
+<button class="gold" type="submit">حفظ التعديل</button>
+</form>
+</details>
+
+<form method="post" onsubmit="return confirm('هل تريد حذف هذا المصروف؟')">
+<input type="hidden" name="action" value="delete">
+<input type="hidden" name="id" value="{{e.id}}">
+<button class="danger" type="submit">حذف المصروف</button>
+</form>
+</div>
+{% else %}
+<div class="card">لا توجد مصاريف مسجلة حالياً.</div>
+{% endfor %}
+
+</div>
+</body>
+</html>
+"""
 
 
 # =========================
