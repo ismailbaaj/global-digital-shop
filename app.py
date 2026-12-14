@@ -580,6 +580,7 @@ def web_admin():
               <a href="#add-product" data-i18n="addProduct">إضافة منتج</a>
               <a href="#products" data-i18n="products">المنتجات</a>
               <a href="#orders" data-i18n="orders">الطلبات والزبائن</a>
+              <a href="/admin/customers">إدارة الزبائن</a>
             </nav>
           </aside>
 
