@@ -800,3 +800,133 @@ def web_admin_login():
 def web_admin_logout():
     session.clear()
     return redirect("/admin/login")
+
+@app.route("/admin/customers")
+def admin_customers():
+    if not session.get("gds_admin"):
+        return redirect("/admin/login")
+
+    con = db()
+    try:
+        with con.cursor() as cur:
+            cur.execute("""
+                SELECT
+                    user_id,
+                    (ARRAY_AGG(username ORDER BY created_at DESC))[1] AS username,
+                    COUNT(*) AS total_orders,
+                    COUNT(*) FILTER (WHERE status = 'مكتمل') AS completed_orders,
+                    MAX(created_at) AS last_order
+                FROM orders
+                GROUP BY user_id
+                ORDER BY MAX(created_at) DESC NULLS LAST
+            """)
+            customers = cur.fetchall()
+
+        html = """
+        <html lang="ar" dir="rtl">
+        <head>
+            <meta charset="UTF-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>إدارة الزبائن</title>
+            <style>
+                body { background:#101827; color:white; font-family:Arial; padding:20px; }
+                .card { background:#1d293b; padding:15px; margin:12px 0; border-radius:12px; }
+                a { color:#f5c451; text-decoration:none; }
+                .btn { display:inline-block; background:#d6a83e; color:#111;
+                       padding:9px 14px; border-radius:7px; }
+            </style>
+        </head>
+        <body>
+            <h2>إدارة الزبائن</h2>
+            <p>عدد الزبائن: {{ customers|length }}</p>
+            {% for c in customers %}
+            <div class="card">
+                <h3>{{ c.username or 'بدون اسم مستخدم' }}</h3>
+                <p>Telegram ID: {{ c.user_id }}</p>
+                <p>إجمالي الطلبات: {{ c.total_orders }}</p>
+                <p>الطلبات المكتملة: {{ c.completed_orders }}</p>
+                <p>آخر طلب: {{ c.last_order or 'غير متوفر' }}</p>
+                <a class="btn" href="/admin/customers/{{ c.user_id }}">سجل المشتريات</a>
+            </div>
+            {% else %}
+            <p>لا يوجد زبائن حتى الآن.</p>
+            {% endfor %}
+            <p><a href="/admin">العودة إلى لوحة الإدارة</a></p>
+        </body>
+        </html>
+        """
+        return render_template_string(html, customers=customers)
+    finally:
+        con.close()
+
+
+@app.route("/admin/customers/<int:user_id>")
+def admin_customer_details(user_id):
+    if not session.get("gds_admin"):
+        return redirect("/admin/login")
+
+    con = db()
+    try:
+        with con.cursor() as cur:
+            cur.execute("""
+                SELECT
+                    (ARRAY_AGG(username ORDER BY created_at DESC))[1] AS username,
+                    COUNT(*) AS total_orders,
+                    COUNT(*) FILTER (WHERE status = 'مكتمل') AS completed_orders
+                FROM orders
+                WHERE user_id = %s
+                GROUP BY user_id
+            """, (user_id,))
+            customer = cur.fetchone()
+
+            if not customer:
+                return "الزبون غير موجود", 404
+
+            cur.execute("""
+                SELECT id, product, status, created_at
+                FROM orders
+                WHERE user_id = %s
+                ORDER BY created_at DESC NULLS LAST, id DESC
+            """, (user_id,))
+            orders = cur.fetchall()
+
+        html = """
+        <html lang="ar" dir="rtl">
+        <head>
+            <meta charset="UTF-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>سجل مشتريات الزبون</title>
+            <style>
+                body { background:#101827; color:white; font-family:Arial; padding:20px; }
+                .card { background:#1d293b; padding:15px; margin:12px 0; border-radius:12px; }
+                a { color:#f5c451; }
+            </style>
+        </head>
+        <body>
+            <h2>سجل مشتريات الزبون</h2>
+            <div class="card">
+                <p>اسم المستخدم: {{ customer.username or 'بدون اسم مستخدم' }}</p>
+                <p>Telegram ID: {{ user_id }}</p>
+                <p>إجمالي الطلبات: {{ customer.total_orders }}</p>
+                <p>الطلبات المكتملة: {{ customer.completed_orders }}</p>
+            </div>
+            <h3>الطلبات</h3>
+            {% for order in orders %}
+            <div class="card">
+                <p>رقم الطلب: {{ order.id }}</p>
+                <p>المنتج: {{ order.product }}</p>
+                <p>الحالة: {{ order.status }}</p>
+                <p>التاريخ: {{ order.created_at }}</p>
+            </div>
+            {% else %}
+            <p>لا توجد طلبات.</p>
+            {% endfor %}
+            <p><a href="/admin/customers">العودة إلى قائمة الزبائن</a></p>
+        </body>
+        </html>
+        """
+        return render_template_string(
+            html, customer=customer, orders=orders, user_id=user_id
+        )
+    finally:
+        con.close()
