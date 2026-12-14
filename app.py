@@ -1,13 +1,14 @@
 
 import os
 import secrets
+from decimal import Decimal, InvalidOperation
+
 import psycopg2
 import requests
 
-from html import escape
 from flask import (
     Flask, request, jsonify, session,
-    redirect, render_template_string
+    redirect, render_template_string, abort
 )
 from psycopg2.extras import RealDictCursor
 
@@ -51,8 +52,10 @@ def db():
 
 def init_db():
     con = db()
+
     try:
         with con.cursor() as cur:
+
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS products (
                     id SERIAL PRIMARY KEY,
@@ -73,9 +76,82 @@ def init_db():
                 )
             """)
 
+            # إضافة أعمدة المدفوعات دون حذف البيانات القديمة
+            cur.execute("""
+                ALTER TABLE orders
+                ADD COLUMN IF NOT EXISTS total_amount NUMERIC(12,2)
+            """)
+
+            cur.execute("""
+                ALTER TABLE orders
+                ADD COLUMN IF NOT EXISTS amount_paid NUMERIC(12,2)
+                DEFAULT 0
+            """)
+
+            cur.execute("""
+                ALTER TABLE orders
+                ADD COLUMN IF NOT EXISTS payment_method TEXT
+            """)
+
+            cur.execute("""
+                ALTER TABLE orders
+                ADD COLUMN IF NOT EXISTS payment_status TEXT
+                DEFAULT 'غير مدفوع'
+            """)
+
+            cur.execute("""
+                ALTER TABLE orders
+                ADD COLUMN IF NOT EXISTS payment_reference TEXT
+            """)
+
+            cur.execute("""
+                ALTER TABLE orders
+                ADD COLUMN IF NOT EXISTS payment_updated_at TIMESTAMP
+            """)
+
+            cur.execute("""
+                UPDATE orders
+                SET amount_paid = 0
+                WHERE amount_paid IS NULL
+            """)
+
+            cur.execute("""
+                UPDATE orders
+                SET payment_status = 'غير مدفوع'
+                WHERE payment_status IS NULL
+            """)
+
         con.commit()
+
     finally:
         con.close()
+
+
+def money(value):
+    """تحويل المبلغ إلى Decimal مع التحقق من صحته."""
+    try:
+        result = Decimal(str(value).replace(",", ".").strip())
+
+        if not result.is_finite() or result < 0:
+            raise ValueError
+
+        return result.quantize(Decimal("0.01"))
+
+    except (InvalidOperation, ValueError, TypeError):
+        raise ValueError("المبلغ غير صحيح")
+
+
+def payment_state(total, paid):
+    if total is None:
+        return "غير محدد"
+
+    if paid <= 0:
+        return "غير مدفوع"
+
+    if paid >= total:
+        return "مدفوع بالكامل"
+
+    return "دفع جزئي"
 
 
 # =========================
@@ -100,6 +176,7 @@ def send(chat_id, message, keyboard=None):
             json=data,
             timeout=15
         )
+
     except requests.RequestException:
         app.logger.exception("Telegram send failed")
 
@@ -137,15 +214,12 @@ def show_products(chat_id, category):
 
     try:
         with con.cursor() as cur:
-            cur.execute(
-                """
+            cur.execute("""
                 SELECT id, name, price
                 FROM products
                 WHERE category=%s
                 ORDER BY id
-                """,
-                (category,)
-            )
+            """, (category,))
 
             products = cur.fetchall()
 
@@ -178,7 +252,6 @@ def show_product(chat_id, product_id):
                 "SELECT * FROM products WHERE id=%s",
                 (product_id,)
             )
-
             product = cur.fetchone()
 
     finally:
@@ -207,8 +280,9 @@ def create_order(chat_id, username, product_id):
 
     try:
         with con.cursor() as cur:
+
             cur.execute(
-                "SELECT name FROM products WHERE id=%s",
+                "SELECT name, price FROM products WHERE id=%s",
                 (product_id,)
             )
 
@@ -218,14 +292,31 @@ def create_order(chat_id, username, product_id):
                 send(chat_id, "المنتج غير موجود.")
                 return
 
+            try:
+                total = money(product["price"])
+            except ValueError:
+                send(
+                    chat_id,
+                    "تعذر تسجيل الطلب بسبب خطأ في سعر المنتج. يرجى التواصل مع الإدارة."
+                )
+                return
+
             cur.execute("""
-                INSERT INTO orders(user_id, username, product)
-                VALUES (%s, %s, %s)
+                INSERT INTO orders(
+                    user_id,
+                    username,
+                    product,
+                    total_amount,
+                    amount_paid,
+                    payment_status
+                )
+                VALUES (%s, %s, %s, %s, 0, 'غير مدفوع')
                 RETURNING id
             """, (
                 str(chat_id),
                 username,
-                product["name"]
+                product["name"],
+                total
             ))
 
             order_id = cur.fetchone()["id"]
@@ -238,6 +329,9 @@ def create_order(chat_id, username, product_id):
     send(
         chat_id,
         f"✅ تم تسجيل طلبك رقم {order_id}.\n"
+        f"المنتج: {product['name']}\n"
+        f"المبلغ: {total} DZD\n"
+        "حالة الدفع: غير مدفوع.\n"
         "سنتواصل معك قريباً."
     )
 
@@ -247,6 +341,7 @@ def create_order(chat_id, username, product_id):
             f"📦 طلب جديد رقم {order_id}\n"
             f"الزبون: @{username or 'بدون اسم'}\n"
             f"المنتج: {product['name']}\n"
+            f"المبلغ: {total} DZD\n"
             f"رقم الحساب: {chat_id}"
         )
 
@@ -285,22 +380,21 @@ def handle_admin(chat_id, message):
                         for x in message[5:].split("|", 2)
                     ]
 
-                    if not name or not price or category not in CATEGORIES:
-                        send(
-                            chat_id,
-                            "تحقق من اسم المنتج والقسم والسعر."
-                        )
+                    price = money(price)
+
+                    if not name or category not in CATEGORIES:
+                        send(chat_id, "تحقق من اسم المنتج والقسم والسعر.")
 
                     else:
                         cur.execute("""
                             INSERT INTO products(name, category, price)
                             VALUES (%s, %s, %s)
-                        """, (name, category, price))
+                        """, (name, category, str(price)))
 
                         con.commit()
                         send(chat_id, "✅ تمت إضافة المنتج بنجاح.")
 
-                except ValueError:
+                except (ValueError, IndexError):
                     send(
                         chat_id,
                         "الصيغة الصحيحة:\n"
@@ -310,10 +404,11 @@ def handle_admin(chat_id, message):
             elif message.startswith("/price "):
                 try:
                     product_id, price = message[7:].split(maxsplit=1)
+                    price = money(price)
 
                     cur.execute(
                         "UPDATE products SET price=%s WHERE id=%s",
-                        (price.strip(), product_id)
+                        (str(price), product_id)
                     )
 
                     con.commit()
@@ -325,11 +420,8 @@ def handle_admin(chat_id, message):
                         else "لم يتم العثور على المنتج."
                     )
 
-                except ValueError:
-                    send(
-                        chat_id,
-                        "الصيغة: /price رقم_المنتج السعر"
-                    )
+                except (ValueError, IndexError):
+                    send(chat_id, "الصيغة: /price رقم_المنتج السعر")
 
             elif message.startswith("/delete "):
                 try:
@@ -353,10 +445,7 @@ def handle_admin(chat_id, message):
                     send(chat_id, "الصيغة: /delete رقم_المنتج")
 
             elif message == "/products":
-                cur.execute(
-                    "SELECT * FROM products ORDER BY id"
-                )
-
+                cur.execute("SELECT * FROM products ORDER BY id")
                 products = cur.fetchall()
 
                 result = "\n".join(
@@ -375,7 +464,8 @@ def handle_admin(chat_id, message):
                 orders = cur.fetchall()
 
                 result = "\n".join(
-                    f"#{o['id']} - {o['product']} - {o['status']}"
+                    f"#{o['id']} - {o['product']} - {o['status']} - "
+                    f"الدفع: {o['payment_status']}"
                     for o in orders
                 )
 
@@ -391,15 +481,12 @@ def handle_admin(chat_id, message):
                         else "مرفوض"
                     )
 
-                    cur.execute(
-                        """
+                    cur.execute("""
                         UPDATE orders
                         SET status=%s
                         WHERE id=%s
                         RETURNING user_id
-                        """,
-                        (status, order_id)
-                    )
+                    """, (status, order_id))
 
                     order = cur.fetchone()
                     con.commit()
@@ -409,11 +496,7 @@ def handle_admin(chat_id, message):
                             order["user_id"],
                             f"تم تحديث طلبك رقم {order_id}: {status}"
                         )
-
-                        send(
-                            chat_id,
-                            f"✅ تم تحديث الطلب إلى: {status}"
-                        )
+                        send(chat_id, f"✅ تم تحديث الطلب إلى: {status}")
 
                     else:
                         send(chat_id, "رقم الطلب غير موجود.")
@@ -471,7 +554,6 @@ def webhook():
 
     update = request.get_json(silent=True) or {}
 
-    # Callback buttons
     if "callback_query" in update:
         query = update["callback_query"]
 
@@ -480,28 +562,21 @@ def webhook():
         username = query.get("from", {}).get("username", "")
 
         try:
-            requests.post(
-                f"https://api.telegram.org/bot{BOT_TOKEN}/answerCallbackQuery",
-                json={
-                    "callback_query_id": query["id"]
-                },
-                timeout=10
-            )
+            if BOT_TOKEN:
+                requests.post(
+                    f"https://api.telegram.org/bot{BOT_TOKEN}/answerCallbackQuery",
+                    json={"callback_query_id": query["id"]},
+                    timeout=10
+                )
 
             if data.startswith("cat:"):
                 index = int(data.split(":")[1])
 
                 if 0 <= index < len(CATEGORIES):
-                    show_products(
-                        chat_id,
-                        CATEGORIES[index]
-                    )
+                    show_products(chat_id, CATEGORIES[index])
 
             elif data.startswith("prod:"):
-                show_product(
-                    chat_id,
-                    int(data.split(":")[1])
-                )
+                show_product(chat_id, int(data.split(":")[1]))
 
             elif data.startswith("order:"):
                 create_order(
@@ -515,7 +590,6 @@ def webhook():
 
         return jsonify({"ok": True})
 
-    # Normal messages
     message = update.get("message", {})
 
     if not message:
@@ -525,7 +599,6 @@ def webhook():
     text = message.get("text", "").strip()
 
     try:
-
         if is_admin(chat_id) and text.startswith("/"):
             handle_admin(chat_id, text)
 
@@ -545,15 +618,12 @@ def webhook():
 
             try:
                 with con.cursor() as cur:
-                    cur.execute(
-                        """
+                    cur.execute("""
                         SELECT *
                         FROM orders
                         WHERE user_id=%s
                         ORDER BY id DESC
-                        """,
-                        (str(chat_id),)
-                    )
+                    """, (str(chat_id),))
 
                     orders = cur.fetchall()
 
@@ -561,26 +631,19 @@ def webhook():
                 con.close()
 
             result = "\n".join(
-                f"طلب #{o['id']} - {o['product']} - {o['status']}"
+                f"طلب #{o['id']} - {o['product']} - {o['status']}\n"
+                f"المبلغ: {o['total_amount'] if o['total_amount'] is not None else 'غير محدد'} DZD\n"
+                f"الدفع: {o['payment_status']}"
                 for o in orders
             )
 
-            send(
-                chat_id,
-                result or "ليس لديك طلبات حالياً."
-            )
+            send(chat_id, result or "ليس لديك طلبات حالياً.")
 
         elif text == "🌐 اللغة":
-            send(
-                chat_id,
-                "اللغة العربية متاحة حالياً."
-            )
+            send(chat_id, "اللغة العربية متاحة حالياً.")
 
         elif text == "📞 التواصل":
-            send(
-                chat_id,
-                "للتواصل مع الإدارة، أرسل رسالتك هنا."
-            )
+            send(chat_id, "للتواصل مع الإدارة، أرسل رسالتك هنا.")
 
         else:
             send(
@@ -597,15 +660,71 @@ def webhook():
 
 
 # =========================
-# WEB ADMIN CONFIGURATION
+# ADMIN LOGIN
 # =========================
 
-# لا نعيد إنشاء الجداول أو حذف البيانات هنا.
-# init_db ينفذ عند بدء التطبيق في نهاية الملف.
+@app.route("/admin/login", methods=["GET", "POST"])
+def web_admin_login():
+
+    if request.method == "POST":
+        password = os.getenv("ADMIN_PASSWORD", "")
+
+        if password and secrets.compare_digest(
+            request.form.get("password", ""),
+            password
+        ):
+            session["gds_admin"] = True
+            return redirect("/admin")
+
+        return "كلمة المرور غير صحيحة", 401
+
+    return """
+    <!DOCTYPE html>
+    <html lang="ar" dir="rtl">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta charset="UTF-8">
+    <title>GDS Admin Login</title>
+    <style>
+    body{
+        margin:0;background:#101e36;font-family:Arial;
+        display:grid;place-items:center;min-height:100vh
+    }
+    .login{
+        background:white;padding:35px;border-radius:16px;
+        width:85%;max-width:360px;text-align:center
+    }
+    h2{color:#142743}
+    input,button{
+        width:100%;padding:13px;margin-top:14px;
+        border-radius:8px;box-sizing:border-box
+    }
+    input{border:1px solid #ddd}
+    button{
+        border:0;background:#bd9140;color:white;
+        font-weight:bold;cursor:pointer
+    }
+    </style>
+    <div class="login">
+      <h2>GLOBAL DIGITAL SHOP</h2>
+      <h3>تسجيل دخول الإدارة</h3>
+      <form method="post">
+        <input type="password" name="password"
+               placeholder="كلمة المرور" required>
+        <button type="submit">دخول</button>
+      </form>
+    </div>
+    </html>
+    """
+
+
+@app.route("/admin/logout")
+def web_admin_logout():
+    session.clear()
+    return redirect("/admin/login")
 
 
 # =========================
-# WEB ADMIN DASHBOARD
+# ADMIN DASHBOARD
 # =========================
 
 @app.route("/admin", methods=["GET", "POST"])
@@ -624,55 +743,45 @@ def web_admin():
                 action = request.form.get("action")
 
                 if action == "add":
-
                     name = request.form.get("name", "").strip()
                     category = request.form.get("category", "")
-                    price = request.form.get("price", "").strip()
+                    price = money(request.form.get("price", ""))
 
-                    if not name or not price or category not in CATEGORIES:
+                    if not name or category not in CATEGORIES:
                         return "تحقق من بيانات المنتج", 400
 
-                    cur.execute(
-                        """
+                    cur.execute("""
                         INSERT INTO products(name, category, price)
                         VALUES (%s, %s, %s)
-                        """,
-                        (name, category, price)
-                    )
+                    """, (name, category, str(price)))
 
                 elif action == "edit":
-
                     name = request.form.get("name", "").strip()
                     category = request.form.get("category", "")
-                    price = request.form.get("price", "").strip()
+                    price = money(request.form.get("price", ""))
 
-                    if not name or not price or category not in CATEGORIES:
+                    if not name or category not in CATEGORIES:
                         return "تحقق من بيانات المنتج", 400
 
-                    cur.execute(
-                        """
+                    cur.execute("""
                         UPDATE products
                         SET name=%s, category=%s, price=%s
                         WHERE id=%s
-                        """,
-                        (
-                            name,
-                            category,
-                            price,
-                            request.form.get("id")
-                        )
-                    )
+                    """, (
+                        name,
+                        category,
+                        str(price),
+                        request.form.get("id")
+                    ))
 
                 elif action == "delete":
-
                     cur.execute(
                         "DELETE FROM products WHERE id=%s",
                         (request.form.get("id"),)
                     )
 
                 elif action == "status":
-
-                    allowed_statuses = [
+                    allowed = [
                         "جديد",
                         "قيد المعالجة",
                         "مكتمل",
@@ -681,899 +790,445 @@ def web_admin():
 
                     status = request.form.get("status")
 
-                    if status not in allowed_statuses:
+                    if status not in allowed:
                         return "حالة الطلب غير صحيحة", 400
 
-                    cur.execute(
-                        """
+                    cur.execute("""
                         UPDATE orders
                         SET status=%s
                         WHERE id=%s
-                        """,
-                        (
-                            status,
-                            request.form.get("id")
-                        )
-                    )
+                    """, (status, request.form.get("id")))
+
+                elif action == "payment":
+                    total = money(request.form.get("total_amount", ""))
+                    paid = money(request.form.get("amount_paid", ""))
+
+                    method = request.form.get(
+                        "payment_method", ""
+                    ).strip()
+
+                    reference = request.form.get(
+                        "payment_reference", ""
+                    ).strip()
+
+                    if paid > total:
+                        return "المبلغ المدفوع لا يمكن أن يتجاوز المبلغ الإجمالي.", 400
+
+                    if not method:
+                        return "يرجى تحديد طريقة الدفع.", 400
+
+                    state = payment_state(total, paid)
+
+                    cur.execute("""
+                        UPDATE orders
+                        SET
+                            total_amount=%s,
+                            amount_paid=%s,
+                            payment_method=%s,
+                            payment_reference=%s,
+                            payment_status=%s,
+                            payment_updated_at=CURRENT_TIMESTAMP
+                        WHERE id=%s
+                    """, (
+                        total,
+                        paid,
+                        method,
+                        reference or None,
+                        state,
+                        request.form.get("id")
+                    ))
+
+                    if cur.rowcount == 0:
+                        return "الطلب غير موجود.", 404
 
                 con.commit()
                 return redirect("/admin")
 
-            cur.execute(
-                "SELECT * FROM products ORDER BY id DESC"
-            )
+            cur.execute("SELECT * FROM products ORDER BY id DESC")
             products = cur.fetchall()
 
-            cur.execute(
-                "SELECT * FROM orders ORDER BY id DESC LIMIT 100"
-            )
+            cur.execute("""
+                SELECT *
+                FROM orders
+                ORDER BY id DESC
+                LIMIT 100
+            """)
             orders = cur.fetchall()
 
-            cur.execute(
-                "SELECT COUNT(*) AS total FROM products"
-            )
+            cur.execute("SELECT COUNT(*) AS total FROM products")
             product_count = cur.fetchone()["total"]
 
-            cur.execute(
-                "SELECT COUNT(*) AS total FROM orders"
-            )
+            cur.execute("SELECT COUNT(*) AS total FROM orders")
             order_count = cur.fetchone()["total"]
 
-        return render_template_string("""
-
-        <!DOCTYPE html>
-        <html lang="ar" dir="rtl">
-
-        <head>
-
-        <meta name="viewport" content="width=device-width, initial-scale=1">
-        <meta charset="UTF-8">
-
-        <title>Global Digital Shop | Admin</title>
-
-        <style>
-
-        *{box-sizing:border-box}
-
-        body{
-            margin:0;
-            font-family:Arial,sans-serif;
-            background:#f4f6fa;
-            color:#26334a
-        }
-
-        .layout{
-            display:flex;
-            min-height:100vh
-        }
-
-        .sidebar{
-            width:245px;
-            background:#101e36;
-            color:white;
-            padding:25px 18px;
-            flex-shrink:0
-        }
-
-        .brand{
-            font-size:21px;
-            font-weight:bold;
-            color:#e5bd68;
-            margin-bottom:35px
-        }
-
-        .brand small{
-            display:block;
-            color:#aab5c8;
-            font-size:11px;
-            margin-top:7px
-        }
-
-        .nav a{
-            display:block;
-            color:#dce4f2;
-            text-decoration:none;
-            padding:14px;
-            margin:7px 0;
-            border-radius:9px
-        }
-
-        .nav a:hover{
-            background:#243957;
-            color:#f0c875
-        }
-
-        .main{
-            flex:1;
-            min-width:0;
-            padding:25px
-        }
-
-        .topbar{
-            display:flex;
-            justify-content:space-between;
-            align-items:center;
-            gap:12px;
-            flex-wrap:wrap;
-            margin-bottom:25px
-        }
-
-        h1{
-            font-size:25px;
-            margin:0;
-            color:#142743
-        }
-
-        h2{
-            font-size:19px;
-            color:#142743;
-            margin-top:0
-        }
-
-        .sub{
-            color:#7d899b;
-            margin-top:7px
-        }
-
-        .lang{
-            padding:10px;
-            border:1px solid #dce2eb;
-            border-radius:9px;
-            background:white
-        }
-
-        .logout{
-            background:#142743;
-            color:white;
-            padding:10px 15px;
-            border-radius:8px;
-            text-decoration:none
-        }
-
-        .stats{
-            display:grid;
-            grid-template-columns:repeat(2,minmax(150px,1fr));
-            gap:16px;
-            margin-bottom:22px
-        }
-
-        .stat,.card{
-            background:white;
-            border:1px solid #e8edf4;
-            border-radius:14px;
-            padding:21px;
-            box-shadow:0 4px 16px rgba(20,39,67,.04)
-        }
-
-        .stat span{
-            color:#778398;
-            font-size:14px
-        }
-
-        .stat strong{
-            display:block;
-            font-size:30px;
-            color:#bd9140;
-            margin-top:12px
-        }
-
-        .card{
-            margin-bottom:20px
-        }
-
-        .formrow{
-            display:flex;
-            gap:10px;
-            flex-wrap:wrap
-        }
-
-        input,select{
-            padding:12px;
-            border:1px solid #dce2eb;
-            border-radius:8px;
-            background:white;
-            min-width:130px;
-            max-width:100%;
-            font-size:14px
-        }
-
-        input{
-            flex:1
-        }
-
-        button{
-            border:0;
-            border-radius:8px;
-            padding:12px 17px;
-            background:#142743;
-            color:white;
-            cursor:pointer;
-            font-weight:bold
-        }
-
-        button:hover{
-            background:#bd9140
-        }
-
-        .gold{
-            background:#bd9140
-        }
-
-        .danger{
-            background:#a83e43
-        }
-
-        .product,.order{
-            border:1px solid #edf0f5;
-            border-radius:11px;
-            padding:15px;
-            margin:12px 0
-        }
-
-        .product form,.order form{
-            display:flex;
-            gap:8px;
-            flex-wrap:wrap;
-            align-items:center
-        }
-
-        .product .deleteform{
-            margin-top:9px
-        }
-
-        .muted{
-            color:#7d899b;
-            font-size:13px
-        }
-
-        .section{
-            scroll-margin-top:20px
-        }
-
-        .empty{
-            color:#7d899b;
-            padding:15px
-        }
-
-        @media(max-width:760px){
-
-            .layout{
-                display:block
-            }
-
-            .sidebar{
-                width:100%;
-                padding:17px
-            }
-
-            .brand{
-                margin-bottom:12px
-            }
-
-            .nav{
-                display:flex;
-                gap:5px;
-                overflow-x:auto
-            }
-
-            .nav a{
-                white-space:nowrap;
-                padding:10px
-            }
-
-            .main{
-                padding:15px
-            }
-
-            .stats{
-                grid-template-columns:1fr 1fr
-            }
-
-            .stat,.card{
-                padding:15px
-            }
-
-            .product form,.order form{
-                display:block
-            }
-
-            input,select{
-                width:100%;
-                margin:5px 0
-            }
-
-            button{
-                width:100%;
-                margin:5px 0
-            }
-        }
-
-        </style>
-
-        </head>
-
-        <body>
-
-        <div class="layout">
-
-          <aside class="sidebar">
-
-            <div class="brand">
-                GDS
-                <small>GLOBAL DIGITAL SHOP</small>
-            </div>
-
-            <nav class="nav">
-
-              <a href="#dashboard" data-i18n="dashboard">
-                لوحة المعلومات
-              </a>
-
-              <a href="#add-product" data-i18n="addProduct">
-                إضافة منتج
-              </a>
-
-              <a href="#products" data-i18n="products">
-                المنتجات
-              </a>
-
-              <a href="#orders" data-i18n="orders">
-                الطلبات والزبائن
-              </a>
-
-              <a href="/admin/customers" data-i18n="customers">
-                إدارة الزبائن
-              </a>
-
-            </nav>
-
-          </aside>
-
-          <main class="main">
-
-            <div class="topbar">
-
-              <div>
-
-                <h1 data-i18n="welcome">
-                    لوحة إدارة المتجر
-                </h1>
-
-                <div class="sub">
-                    Global Digital Shop — Enterprise
-                </div>
-
-              </div>
-
-              <div>
-
-                <select class="lang" id="language">
-                  <option value="ar">العربية</option>
-                  <option value="fr">Français</option>
-                  <option value="en">English</option>
-                </select>
-
-                <a class="logout" href="/admin/logout" data-i18n="logout">
-                    خروج
-                </a>
-
-              </div>
-
-            </div>
-
-
-            <section id="dashboard" class="section">
-
-              <div class="stats">
-
-                <div class="stat">
-                  <span data-i18n="totalProducts">
-                    إجمالي المنتجات
-                  </span>
-
-                  <strong>{{pc}}</strong>
-                </div>
-
-                <div class="stat">
-                  <span data-i18n="totalOrders">
-                    إجمالي الطلبات
-                  </span>
-
-                  <strong>{{oc}}</strong>
-                </div>
-
-              </div>
-
-            </section>
-
-
-            <section id="add-product" class="card section">
-
-              <h2 data-i18n="addProduct">
-                إضافة منتج جديد
-              </h2>
-
-              <form method="post" class="formrow">
-
-                <input type="hidden" name="action" value="add">
-
-                <input
-                    name="name"
-                    placeholder="اسم المنتج"
-                    data-i18n-placeholder="productName"
-                    required
-                >
-
-                <select name="category">
-
-                  {% for c in categories %}
-                  <option value="{{c}}">{{c}}</option>
-                  {% endfor %}
-
-                </select>
-
-                <input
-                    name="price"
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    placeholder="السعر بالدينار"
-                    data-i18n-placeholder="price"
-                    required
-                >
-
-                <button class="gold" type="submit" data-i18n="add">
-                    إضافة
-                </button>
-
-              </form>
-
-            </section>
-
-
-            <section id="products" class="card section">
-
-              <h2 data-i18n="products">
-                إدارة المنتجات
-              </h2>
-
-              {% for p in products %}
-
-              <div class="product">
-
-                <div class="muted">
-                    #{{p.id}}
-                </div>
-
-                <form method="post">
-
-                  <input type="hidden" name="action" value="edit">
-
-                  <input type="hidden" name="id" value="{{p.id}}">
-
-                  <input name="name" value="{{p.name}}" required>
-
-                  <select name="category">
-
-                    {% for c in categories %}
-
-                    <option
-                        value="{{c}}"
-                        {% if c==p.category %}selected{% endif %}
-                    >
-                        {{c}}
-                    </option>
-
-                    {% endfor %}
-
-                  </select>
-
-                  <input
-                    name="price"
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    value="{{p.price}}"
-                    required
-                  >
-
-                  <button type="submit" data-i18n="save">
-                    حفظ التعديل
-                  </button>
-
-                </form>
-
-
-                <form
-                    method="post"
-                    class="deleteform"
-                    onsubmit="return confirm(
-                        document.documentElement.lang==='ar'
-                        ?'هل تريد حذف المنتج؟'
-                        :(document.documentElement.lang==='fr'
-                        ?'Supprimer ce produit ?'
-                        :'Delete this product?')
-                    )"
-                >
-
-                  <input type="hidden" name="action" value="delete">
-
-                  <input type="hidden" name="id" value="{{p.id}}">
-
-                  <button class="danger" type="submit" data-i18n="delete">
-                    حذف المنتج
-                  </button>
-
-                </form>
-
-              </div>
-
-              {% else %}
-
-              <div class="empty" data-i18n="noProducts">
-                لا توجد منتجات حالياً.
-              </div>
-
-              {% endfor %}
-
-            </section>
-
-
-            <section id="orders" class="card section">
-
-              <h2 data-i18n="orders">
-                الطلبات والزبائن
-              </h2>
-
-              {% for o in orders %}
-
-              <div class="order">
-
-                <strong>
-                    #{{o.id}} — {{o.product}}
-                </strong>
-
-                <p data-i18n="customer">الزبون</p>
-
-                <div>{{o.username or 'بدون اسم'}}</div>
-
-                <p data-i18n="account">رقم الحساب</p>
-
-                <div>{{o.user_id}}</div>
-
-                <p>
-                    <span data-i18n="currentStatus">
-                        الحالة الحالية
-                    </span>
-                    : {{o.status}}
-                </p>
-
-                <form method="post">
-
-                  <input type="hidden" name="action" value="status">
-
-                  <input type="hidden" name="id" value="{{o.id}}">
-
-                  <select name="status">
-
-                    <option
-                        value="جديد"
-                        {% if o.status=='جديد' %}selected{% endif %}
-                        data-i18n="new"
-                    >
-                        جديد
-                    </option>
-
-                    <option
-                        value="قيد المعالجة"
-                        {% if o.status=='قيد المعالجة' %}selected{% endif %}
-                        data-i18n="processing"
-                    >
-                        قيد المعالجة
-                    </option>
-
-                    <option
-                        value="مكتمل"
-                        {% if o.status=='مكتمل' %}selected{% endif %}
-                        data-i18n="completed"
-                    >
-                        مكتمل
-                    </option>
-
-                    <option
-                        value="مرفوض"
-                        {% if o.status=='مرفوض' %}selected{% endif %}
-                        data-i18n="rejected"
-                    >
-                        مرفوض
-                    </option>
-
-                  </select>
-
-                  <button type="submit" data-i18n="update">
-                    تحديث الطلب
-                  </button>
-
-                </form>
-
-              </div>
-
-              {% else %}
-
-              <div class="empty" data-i18n="noOrders">
-                لا توجد طلبات حالياً.
-              </div>
-
-              {% endfor %}
-
-            </section>
-
-          </main>
-
-        </div>
-
-
-        <script>
-
-        const translations = {
-
-          ar: {
-            dashboard:"لوحة المعلومات",
-            addProduct:"إضافة منتج جديد",
-            products:"إدارة المنتجات",
-            orders:"الطلبات والزبائن",
-            customers:"إدارة الزبائن",
-            welcome:"لوحة إدارة المتجر",
-            logout:"تسجيل الخروج",
-            totalProducts:"إجمالي المنتجات",
-            totalOrders:"إجمالي الطلبات",
-            productName:"اسم المنتج",
-            price:"السعر بالدينار الجزائري",
-            add:"إضافة المنتج",
-            save:"حفظ التعديل",
-            delete:"حذف المنتج",
-            customer:"الزبون",
-            account:"رقم الحساب",
-            currentStatus:"الحالة الحالية",
-            new:"جديد",
-            processing:"قيد المعالجة",
-            completed:"مكتمل",
-            rejected:"مرفوض",
-            update:"تحديث الطلب",
-            noProducts:"لا توجد منتجات حالياً.",
-            noOrders:"لا توجد طلبات حالياً."
-          },
-
-          fr: {
-            dashboard:"Tableau de bord",
-            addProduct:"Ajouter un produit",
-            products:"Gestion des produits",
-            orders:"Commandes et clients",
-            customers:"Gestion des clients",
-            welcome:"Administration du magasin",
-            logout:"Déconnexion",
-            totalProducts:"Total des produits",
-            totalOrders:"Total des commandes",
-            productName:"Nom du produit",
-            price:"Prix en dinars algériens",
-            add:"Ajouter le produit",
-            save:"Enregistrer",
-            delete:"Supprimer",
-            customer:"Client",
-            account:"Numéro du compte",
-            currentStatus:"Statut actuel",
-            new:"Nouveau",
-            processing:"En traitement",
-            completed:"Terminé",
-            rejected:"Refusé",
-            update:"Mettre à jour",
-            noProducts:"Aucun produit pour le moment.",
-            noOrders:"Aucune commande pour le moment."
-          },
-
-          en: {
-            dashboard:"Dashboard",
-            addProduct:"Add product",
-            products:"Product management",
-            orders:"Orders and customers",
-            customers:"Customer management",
-            welcome:"Store administration",
-            logout:"Log out",
-            totalProducts:"Total products",
-            totalOrders:"Total orders",
-            productName:"Product name",
-            price:"Price in Algerian dinars",
-            add:"Add product",
-            save:"Save changes",
-            delete:"Delete product",
-            customer:"Customer",
-            account:"Account number",
-            currentStatus:"Current status",
-            new:"New",
-            processing:"Processing",
-            completed:"Completed",
-            rejected:"Rejected",
-            update:"Update order",
-            noProducts:"No products yet.",
-            noOrders:"No orders yet."
-          }
-
-        };
-
-
-        function setLanguage(lang) {
-
-          const dict = translations[lang] || translations.ar;
-
-          document.documentElement.lang = lang;
-
-          document.documentElement.dir =
-              lang === "ar" ? "rtl" : "ltr";
-
-          document.querySelectorAll("[data-i18n]").forEach(el => {
-
-            const key = el.getAttribute("data-i18n");
-
-            if (dict[key]) {
-                el.textContent = dict[key];
-            }
-
-          });
-
-
-          document.querySelectorAll("[data-i18n-placeholder]").forEach(el => {
-
-            const key = el.getAttribute("data-i18n-placeholder");
-
-            if (dict[key]) {
-                el.placeholder = dict[key];
-            }
-
-          });
-
-        }
-
-
-        const languageSelect = document.getElementById("language");
-
-        languageSelect.addEventListener("change", function() {
-            setLanguage(this.value);
-        });
-
-        setLanguage("ar");
-
-        </script>
-
-        </body>
-        </html>
-
-        """,
-        products=products,
-        orders=orders,
-        categories=CATEGORIES,
-        pc=product_count,
-        oc=order_count
+            cur.execute("""
+                SELECT
+                    COALESCE(SUM(amount_paid), 0) AS collected
+                FROM orders
+            """)
+            collected = cur.fetchone()["collected"]
+
+            cur.execute("""
+                SELECT COUNT(*) AS total
+                FROM orders
+                WHERE payment_status='مدفوع بالكامل'
+            """)
+            paid_count = cur.fetchone()["total"]
+
+        return render_template_string(DASHBOARD_HTML,
+            products=products,
+            orders=orders,
+            categories=CATEGORIES,
+            pc=product_count,
+            oc=order_count,
+            collected=collected,
+            paid_count=paid_count
         )
+
+    except ValueError as e:
+        con.rollback()
+        return str(e), 400
 
     finally:
         con.close()
 
 
 # =========================
-# ADMIN LOGIN
+# DASHBOARD HTML
 # =========================
 
-@app.route("/admin/login", methods=["GET", "POST"])
-def web_admin_login():
+DASHBOARD_HTML = """
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Global Digital Shop | Admin</title>
 
-    if request.method == "POST":
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:Arial;background:#f4f6fa;color:#26334a}
+.layout{display:flex;min-height:100vh}
+.sidebar{width:230px;background:#101e36;color:white;padding:22px;flex-shrink:0}
+.brand{font-size:21px;font-weight:bold;color:#e5bd68;margin-bottom:25px}
+.brand small{display:block;color:#aab5c8;font-size:11px;margin-top:7px}
+.nav a{display:block;color:#dce4f2;text-decoration:none;padding:12px;margin:6px 0;border-radius:8px}
+.nav a:hover{background:#243957;color:#f0c875}
+.main{flex:1;min-width:0;padding:22px}
+.topbar{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:22px}
+h1{font-size:24px;color:#142743}
+h2{font-size:19px;color:#142743;margin-top:0}
+.sub,.muted{color:#7d899b;font-size:13px}
+.logout{background:#142743;color:white;padding:10px 14px;border-radius:8px;text-decoration:none}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(130px,1fr));gap:12px;margin-bottom:20px}
+.stat,.card{background:white;border:1px solid #e8edf4;border-radius:13px;padding:18px;box-shadow:0 4px 16px #1427430a}
+.stat span{color:#778398;font-size:13px}
+.stat strong{display:block;font-size:25px;color:#bd9140;margin-top:10px}
+.card{margin-bottom:18px}
+.formrow{display:flex;gap:9px;flex-wrap:wrap}
+input,select{padding:11px;border:1px solid #dce2eb;border-radius:8px;background:white;min-width:120px;max-width:100%;font-size:14px}
+input{flex:1}
+button{border:0;border-radius:8px;padding:11px 15px;background:#142743;color:white;cursor:pointer;font-weight:bold}
+button:hover{background:#bd9140}
+.gold{background:#bd9140}
+.danger{background:#a83e43}
+.product,.order{border:1px solid #edf0f5;border-radius:11px;padding:14px;margin:11px 0}
+.product form,.order form{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.product .deleteform{margin-top:8px}
+.payment{background:#f7f8fb;padding:13px;border-radius:9px;margin-top:12px}
+.payment-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.invoice-link{display:inline-block;background:#bd9140;color:white;padding:9px 12px;border-radius:7px;text-decoration:none;margin-top:10px}
+.badge{display:inline-block;padding:5px 9px;background:#edf0f5;border-radius:20px;font-size:12px}
+.empty{color:#7d899b;padding:14px}
+@media(max-width:850px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:700px){
+.layout{display:block}.sidebar{width:100%;padding:15px}
+.brand{margin-bottom:10px}.nav{display:flex;gap:5px;overflow-x:auto}
+.nav a{white-space:nowrap;padding:10px}
+.main{padding:13px}.stats{grid-template-columns:1fr 1fr}
+.product form,.order form{display:block}
+input,select,button{width:100%;margin:5px 0}
+.payment-grid{grid-template-columns:1fr}
+}
+</style>
+</head>
 
-        password = os.getenv("ADMIN_PASSWORD", "")
+<body>
+<div class="layout">
 
-        if password and secrets.compare_digest(
-            request.form.get("password", ""),
-            password
-        ):
+<aside class="sidebar">
+<div class="brand">GDS<small>GLOBAL DIGITAL SHOP</small></div>
+<nav class="nav">
+<a href="#dashboard">لوحة المعلومات</a>
+<a href="#add-product">إضافة منتج</a>
+<a href="#products">المنتجات</a>
+<a href="#orders">الطلبات والمدفوعات</a>
+<a href="/admin/customers">إدارة الزبائن</a>
+</nav>
+</aside>
 
-            session["gds_admin"] = True
-            return redirect("/admin")
+<main class="main">
 
-        return "كلمة المرور غير صحيحة"
+<div class="topbar">
+<div>
+<h1>لوحة إدارة المتجر</h1>
+<div class="sub">Global Digital Shop — Enterprise</div>
+</div>
+<a class="logout" href="/admin/logout">تسجيل الخروج</a>
+</div>
 
-    return """
+<section id="dashboard">
+<div class="stats">
+<div class="stat"><span>إجمالي المنتجات</span><strong>{{pc}}</strong></div>
+<div class="stat"><span>إجمالي الطلبات</span><strong>{{oc}}</strong></div>
+<div class="stat"><span>الطلبات المدفوعة بالكامل</span><strong>{{paid_count}}</strong></div>
+<div class="stat"><span>إجمالي المبالغ المستلمة (DZD)</span><strong>{{collected}}</strong></div>
+</div>
+</section>
 
-    <!DOCTYPE html>
-    <html lang="ar" dir="rtl">
+<section id="add-product" class="card">
+<h2>إضافة منتج جديد</h2>
+<form method="post" class="formrow">
+<input type="hidden" name="action" value="add">
+<input name="name" placeholder="اسم المنتج" required>
+<select name="category">
+{% for c in categories %}
+<option value="{{c}}">{{c}}</option>
+{% endfor %}
+</select>
+<input name="price" type="number" min="0" step="0.01" placeholder="السعر بالدينار" required>
+<button class="gold" type="submit">إضافة المنتج</button>
+</form>
+</section>
 
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta charset="UTF-8">
+<section id="products" class="card">
+<h2>إدارة المنتجات</h2>
+{% for p in products %}
+<div class="product">
+<div class="muted">#{{p.id}}</div>
+<form method="post">
+<input type="hidden" name="action" value="edit">
+<input type="hidden" name="id" value="{{p.id}}">
+<input name="name" value="{{p.name}}" required>
+<select name="category">
+{% for c in categories %}
+<option value="{{c}}" {% if c==p.category %}selected{% endif %}>{{c}}</option>
+{% endfor %}
+</select>
+<input name="price" type="number" min="0" step="0.01" value="{{p.price}}" required>
+<button type="submit">حفظ التعديل</button>
+</form>
+<form method="post" class="deleteform" onsubmit="return confirm('هل تريد حذف المنتج؟')">
+<input type="hidden" name="action" value="delete">
+<input type="hidden" name="id" value="{{p.id}}">
+<button class="danger" type="submit">حذف المنتج</button>
+</form>
+</div>
+{% else %}
+<div class="empty">لا توجد منتجات حالياً.</div>
+{% endfor %}
+</section>
 
-    <title>GDS Admin Login</title>
+<section id="orders" class="card">
+<h2>الطلبات وإدارة المدفوعات</h2>
 
-    <style>
+{% for o in orders %}
+<div class="order">
 
-    body{
-        margin:0;
-        background:#101e36;
-        font-family:Arial;
-        display:grid;
-        place-items:center;
-        min-height:100vh
-    }
+<strong>#{{o.id}} — {{o.product}}</strong>
 
-    .login{
-        background:white;
-        padding:35px;
-        border-radius:16px;
-        width:85%;
-        max-width:360px;
-        text-align:center
-    }
+<p>الزبون: {{o.username or 'بدون اسم'}}</p>
+<p>Telegram ID: {{o.user_id}}</p>
+<p>حالة الطلب: <span class="badge">{{o.status}}</span></p>
 
-    h2{
-        color:#142743
-    }
+<form method="post">
+<input type="hidden" name="action" value="status">
+<input type="hidden" name="id" value="{{o.id}}">
+<select name="status">
+{% for s in ['جديد','قيد المعالجة','مكتمل','مرفوض'] %}
+<option value="{{s}}" {% if o.status==s %}selected{% endif %}>{{s}}</option>
+{% endfor %}
+</select>
+<button type="submit">تحديث حالة الطلب</button>
+</form>
 
-    input,button{
-        width:100%;
-        padding:13px;
-        margin-top:14px;
-        border-radius:8px;
-        box-sizing:border-box
-    }
+<div class="payment">
+<h3>بيانات الدفع</h3>
 
-    input{
-        border:1px solid #ddd
-    }
+<p>المبلغ الإجمالي:
+<strong>{{o.total_amount if o.total_amount is not none else 'غير محدد'}}</strong> DZD
+</p>
 
-    button{
-        border:0;
-        background:#bd9140;
-        color:white;
-        font-weight:bold;
-        cursor:pointer
-    }
+<p>المبلغ المدفوع:
+<strong>{{o.amount_paid or 0}}</strong> DZD
+</p>
 
-    </style>
+<p>المتبقي:
+<strong>
+{% if o.total_amount is not none %}
+{{o.total_amount - (o.amount_paid or 0)}}
+{% else %}
+غير محدد
+{% endif %}
+</strong> DZD
+</p>
 
-    <div class="login">
+<p>حالة الدفع: <span class="badge">{{o.payment_status or 'غير مدفوع'}}</span></p>
+<p>طريقة الدفع: {{o.payment_method or 'غير محددة'}}</p>
 
-      <h2>GLOBAL DIGITAL SHOP</h2>
+<form method="post">
+<input type="hidden" name="action" value="payment">
+<input type="hidden" name="id" value="{{o.id}}">
 
-      <h3>تسجيل دخول الإدارة</h3>
+<div class="payment-grid">
+<div>
+<label>المبلغ الإجمالي (DZD)</label>
+<input name="total_amount" type="number" min="0" step="0.01"
+value="{{o.total_amount if o.total_amount is not none else ''}}" required>
+</div>
 
-      <form method="post">
+<div>
+<label>المبلغ المدفوع (DZD)</label>
+<input name="amount_paid" type="number" min="0" step="0.01"
+value="{{o.amount_paid or 0}}" required>
+</div>
 
-        <input
-            type="password"
-            name="password"
-            placeholder="كلمة المرور"
-            required
-        >
+<div>
+<label>طريقة الدفع</label>
+<select name="payment_method" required>
+<option value="">اختر طريقة الدفع</option>
+{% for m in ['BaridiMob','CCP','تحويل بنكي','بطاقة بنكية','PayPal','Wise','نقداً','أخرى'] %}
+<option value="{{m}}" {% if o.payment_method==m %}selected{% endif %}>{{m}}</option>
+{% endfor %}
+</select>
+</div>
 
-        <button type="submit">
-            دخول
-        </button>
+<div>
+<label>مرجع الدفع (اختياري)</label>
+<input name="payment_reference" value="{{o.payment_reference or ''}}" placeholder="رقم العملية أو المرجع">
+</div>
+</div>
 
-      </form>
+<button class="gold" type="submit">حفظ وتأكيد بيانات الدفع</button>
+</form>
 
-    </div>
+<a class="invoice-link" href="/admin/invoices/{{o.id}}" target="_blank">
+عرض الفاتورة / طباعتها
+</a>
 
-    </html>
+</div>
+</div>
+{% else %}
+<div class="empty">لا توجد طلبات حالياً.</div>
+{% endfor %}
+</section>
 
-    """
+</main>
+</div>
+</body>
+</html>
+"""
 
 
 # =========================
-# ADMIN LOGOUT
+# INVOICE
 # =========================
 
-@app.route("/admin/logout")
-def web_admin_logout():
+@app.route("/admin/invoices/<int:order_id>")
+def admin_invoice(order_id):
 
-    session.clear()
+    if not session.get("gds_admin"):
+        return redirect("/admin/login")
 
-    return redirect("/admin/login")
+    con = db()
+
+    try:
+        with con.cursor() as cur:
+            cur.execute("""
+                SELECT *
+                FROM orders
+                WHERE id=%s
+            """, (order_id,))
+
+            order = cur.fetchone()
+
+        if not order:
+            abort(404)
+
+        total = order["total_amount"]
+        paid = order["amount_paid"] or Decimal("0")
+        remaining = total - paid if total is not None else None
+
+        return render_template_string("""
+        <!DOCTYPE html>
+        <html lang="ar" dir="rtl">
+        <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>فاتورة رقم {{o.id}} - GDS</title>
+        <style>
+        body{font-family:Arial;background:#f1f3f7;padding:20px;color:#24334b}
+        .invoice{max-width:720px;margin:auto;background:white;padding:30px;border-radius:14px}
+        h1{color:#142743}
+        .gold{color:#bd9140}
+        table{width:100%;border-collapse:collapse;margin-top:25px}
+        td,th{padding:13px;border-bottom:1px solid #ddd;text-align:right}
+        .total{font-size:20px;font-weight:bold}
+        button{padding:12px 20px;background:#142743;color:white;border:0;border-radius:8px;cursor:pointer}
+        .footer{margin-top:35px;color:#777;font-size:13px}
+        @media print{
+        body{background:white;padding:0}
+        .invoice{box-shadow:none}
+        .no-print{display:none}
+        }
+        </style>
+        </head>
+        <body>
+        <div class="invoice">
+        <h1>GLOBAL DIGITAL SHOP</h1>
+        <h2 class="gold">فاتورة / INVOICE</h2>
+        <p>رقم الفاتورة: GDS-{{o.id}}</p>
+        <p>تاريخ الطلب: {{o.created_at}}</p>
+        <hr>
+        <h3>بيانات الزبون</h3>
+        <p>اسم المستخدم: {{o.username or 'بدون اسم مستخدم'}}</p>
+        <p>Telegram ID: {{o.user_id}}</p>
+
+        <table>
+        <tr><th>المنتج</th><th>المبلغ</th></tr>
+        <tr>
+        <td>{{o.product}}</td>
+        <td>{{total if total is not none else 'غير محدد'}} DZD</td>
+        </tr>
+        </table>
+
+        <h3>تفاصيل الدفع</h3>
+        <p>المبلغ الإجمالي: {{total if total is not none else 'غير محدد'}} DZD</p>
+        <p>المبلغ المدفوع: {{paid}} DZD</p>
+        <p>المبلغ المتبقي: {{remaining if remaining is not none else 'غير محدد'}} DZD</p>
+        <p>طريقة الدفع: {{o.payment_method or 'غير محددة'}}</p>
+        <p>مرجع الدفع: {{o.payment_reference or 'غير متوفر'}}</p>
+        <p>حالة الدفع: <strong>{{o.payment_status or 'غير مدفوع'}}</strong></p>
+
+        <hr>
+        <p class="total">حالة الطلب: {{o.status}}</p>
+
+        <div class="footer">
+        Global Digital Shop<br>
+        شكراً لثقتكم بنا.
+        </div>
+
+        <p class="no-print">
+        <button onclick="window.print()">طباعة الفاتورة / حفظ PDF</button>
+        <button onclick="window.close()">إغلاق</button>
+        </p>
+        </div>
+        </body>
+        </html>
+        """, o=order, total=total, paid=paid, remaining=remaining)
+
+    finally:
+        con.close()
 
 
 # =========================
@@ -1587,14 +1242,12 @@ def admin_customers():
         return redirect("/admin/login")
 
     search_text = request.args.get("search", "").strip()
-
     con = db()
 
     try:
         with con.cursor() as cur:
 
             if search_text:
-
                 pattern = f"%{search_text}%"
 
                 cur.execute("""
@@ -1603,26 +1256,24 @@ def admin_customers():
                         (ARRAY_AGG(username ORDER BY created_at DESC))[1] AS username,
                         COUNT(*) AS total_orders,
                         COUNT(*) FILTER (
-                            WHERE status = 'مكتمل'
+                            WHERE status='مكتمل'
                         ) AS completed_orders,
                         MAX(created_at) AS last_order
                     FROM orders
-                    WHERE
-                        COALESCE(username, '') ILIKE %s
-                        OR user_id ILIKE %s
+                    WHERE COALESCE(username,'') ILIKE %s
+                       OR user_id ILIKE %s
                     GROUP BY user_id
                     ORDER BY MAX(created_at) DESC NULLS LAST
                 """, (pattern, pattern))
 
             else:
-
                 cur.execute("""
                     SELECT
                         user_id,
                         (ARRAY_AGG(username ORDER BY created_at DESC))[1] AS username,
                         COUNT(*) AS total_orders,
                         COUNT(*) FILTER (
-                            WHERE status = 'مكتمل'
+                            WHERE status='مكتمل'
                         ) AS completed_orders,
                         MAX(created_at) AS last_order
                     FROM orders
@@ -1632,217 +1283,55 @@ def admin_customers():
 
             customers = cur.fetchall()
 
-        html = """
-
+        return render_template_string("""
         <!DOCTYPE html>
         <html lang="ar" dir="rtl">
-
         <head>
-
-            <meta charset="UTF-8">
-
-            <meta name="viewport"
-                  content="width=device-width, initial-scale=1">
-
-            <title>إدارة الزبائن - GDS</title>
-
-            <style>
-
-            *{
-                box-sizing:border-box
-            }
-
-            body{
-                background:#101827;
-                color:white;
-                font-family:Arial,sans-serif;
-                padding:20px;
-                margin:0
-            }
-
-            .container{
-                max-width:900px;
-                margin:auto
-            }
-
-            .card{
-                background:#1d293b;
-                padding:18px;
-                margin:12px 0;
-                border-radius:12px;
-                overflow-wrap:anywhere
-            }
-
-            h2{
-                color:#f5c451
-            }
-
-            a{
-                color:#f5c451;
-                text-decoration:none
-            }
-
-            .btn{
-                display:inline-block;
-                background:#d6a83e;
-                color:#111;
-                padding:10px 14px;
-                border-radius:7px;
-                font-weight:bold;
-                margin-top:8px
-            }
-
-            .search-box{
-                display:flex;
-                gap:10px;
-                margin:20px 0;
-                flex-wrap:wrap
-            }
-
-            .search-box input{
-                flex:1;
-                min-width:200px;
-                padding:13px;
-                border:0;
-                border-radius:8px;
-                font-size:15px
-            }
-
-            .search-box button{
-                padding:13px 20px;
-                border:0;
-                border-radius:8px;
-                background:#d6a83e;
-                color:#111;
-                font-weight:bold;
-                cursor:pointer
-            }
-
-            .clear{
-                display:inline-block;
-                padding:13px;
-                color:white
-            }
-
-            .muted{
-                color:#b5c0d0
-            }
-
-            @media(max-width:600px){
-
-                body{
-                    padding:12px
-                }
-
-                .search-box{
-                    display:block
-                }
-
-                .search-box input,
-                .search-box button{
-                    width:100%;
-                    margin:5px 0
-                }
-
-            }
-
-            </style>
-
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>إدارة الزبائن - GDS</title>
+        <style>
+        body{background:#101827;color:white;font-family:Arial;padding:20px;margin:0}
+        .container{max-width:900px;margin:auto}
+        .card{background:#1d293b;padding:18px;margin:12px 0;border-radius:12px;overflow-wrap:anywhere}
+        h2{color:#f5c451}
+        a{color:#f5c451;text-decoration:none}
+        .btn{display:inline-block;background:#d6a83e;color:#111;padding:10px 14px;border-radius:7px;font-weight:bold;margin-top:8px}
+        .search-box{display:flex;gap:10px;margin:20px 0;flex-wrap:wrap}
+        .search-box input{flex:1;min-width:200px;padding:13px;border:0;border-radius:8px}
+        .search-box button{padding:13px 20px;border:0;border-radius:8px;background:#d6a83e}
+        .muted{color:#b5c0d0}
+        </style>
         </head>
-
         <body>
-
         <div class="container">
+        <h2>إدارة الزبائن</h2>
+        <p class="muted">عدد النتائج: {{customers|length}}</p>
 
-            <h2>إدارة الزبائن</h2>
+        <form method="get" class="search-box">
+        <input name="search" value="{{search_text}}" placeholder="ابحث باسم الزبون أو Telegram ID">
+        <button>بحث</button>
+        <a href="/admin/customers">إلغاء البحث</a>
+        </form>
 
-            <p class="muted">
-                عدد النتائج: {{ customers|length }}
-            </p>
-
-            <form method="get" class="search-box">
-
-                <input
-                    type="text"
-                    name="search"
-                    value="{{ search_text }}"
-                    placeholder="ابحث باسم الزبون أو Telegram ID"
-                >
-
-                <button type="submit">
-                    بحث
-                </button>
-
-                <a class="clear" href="/admin/customers">
-                    إلغاء البحث
-                </a>
-
-            </form>
-
-
-            {% for c in customers %}
-
-            <div class="card">
-
-                <h3>
-                    {{ c.username or 'بدون اسم مستخدم' }}
-                </h3>
-
-                <p>
-                    Telegram ID:
-                    {{ c.user_id }}
-                </p>
-
-                <p>
-                    إجمالي الطلبات:
-                    {{ c.total_orders }}
-                </p>
-
-                <p>
-                    الطلبات المكتملة:
-                    {{ c.completed_orders }}
-                </p>
-
-                <p>
-                    آخر طلب:
-                    {{ c.last_order or 'غير متوفر' }}
-                </p>
-
-                <a
-                    class="btn"
-                    href="/admin/customers/{{ c.user_id }}"
-                >
-                    سجل المشتريات
-                </a>
-
-            </div>
-
-            {% else %}
-
-            <div class="card">
-                لا يوجد زبائن مطابقون لعملية البحث.
-            </div>
-
-            {% endfor %}
-
-            <p>
-                <a href="/admin">
-                    العودة إلى لوحة الإدارة
-                </a>
-            </p>
-
+        {% for c in customers %}
+        <div class="card">
+        <h3>{{c.username or 'بدون اسم مستخدم'}}</h3>
+        <p>Telegram ID: {{c.user_id}}</p>
+        <p>إجمالي الطلبات: {{c.total_orders}}</p>
+        <p>الطلبات المكتملة: {{c.completed_orders}}</p>
+        <p>آخر طلب: {{c.last_order or 'غير متوفر'}}</p>
+        <a class="btn" href="/admin/customers/{{c.user_id}}">سجل المشتريات</a>
         </div>
+        {% else %}
+        <div class="card">لا يوجد زبائن مطابقون لعملية البحث.</div>
+        {% endfor %}
 
+        <p><a href="/admin">العودة إلى لوحة الإدارة</a></p>
+        </div>
         </body>
         </html>
-
-        """
-
-        return render_template_string(
-            html,
-            customers=customers,
-            search_text=search_text
-        )
+        """, customers=customers, search_text=search_text)
 
     finally:
         con.close()
@@ -1851,9 +1340,6 @@ def admin_customers():
 # =========================
 # CUSTOMER PURCHASE HISTORY
 # =========================
-
-# user_id is TEXT in the database.
-# لذلك نستخدم <user_id> وليس <int:user_id>.
 
 @app.route("/admin/customers/<user_id>")
 def admin_customer_details(user_id):
@@ -1871,10 +1357,10 @@ def admin_customer_details(user_id):
                     (ARRAY_AGG(username ORDER BY created_at DESC))[1] AS username,
                     COUNT(*) AS total_orders,
                     COUNT(*) FILTER (
-                        WHERE status = 'مكتمل'
+                        WHERE status='مكتمل'
                     ) AS completed_orders
                 FROM orders
-                WHERE user_id = %s
+                WHERE user_id=%s
                 GROUP BY user_id
             """, (user_id,))
 
@@ -1884,146 +1370,62 @@ def admin_customer_details(user_id):
                 return "الزبون غير موجود", 404
 
             cur.execute("""
-                SELECT id, product, status, created_at
+                SELECT *
                 FROM orders
-                WHERE user_id = %s
+                WHERE user_id=%s
                 ORDER BY created_at DESC NULLS LAST, id DESC
             """, (user_id,))
 
             orders = cur.fetchall()
 
-        html = """
-
+        return render_template_string("""
         <!DOCTYPE html>
         <html lang="ar" dir="rtl">
-
         <head>
-
-            <meta charset="UTF-8">
-
-            <meta name="viewport"
-                  content="width=device-width, initial-scale=1">
-
-            <title>سجل مشتريات الزبون</title>
-
-            <style>
-
-            body{
-                background:#101827;
-                color:white;
-                font-family:Arial,sans-serif;
-                padding:20px;
-                margin:0
-            }
-
-            .container{
-                max-width:800px;
-                margin:auto
-            }
-
-            .card{
-                background:#1d293b;
-                padding:17px;
-                margin:12px 0;
-                border-radius:12px;
-                overflow-wrap:anywhere
-            }
-
-            h2{
-                color:#f5c451
-            }
-
-            a{
-                color:#f5c451
-            }
-
-            </style>
-
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>سجل مشتريات الزبون</title>
+        <style>
+        body{background:#101827;color:white;font-family:Arial;padding:20px;margin:0}
+        .container{max-width:800px;margin:auto}
+        .card{background:#1d293b;padding:17px;margin:12px 0;border-radius:12px;overflow-wrap:anywhere}
+        h2{color:#f5c451}
+        a{color:#f5c451}
+        </style>
         </head>
-
         <body>
-
         <div class="container">
+        <h2>سجل مشتريات الزبون</h2>
 
-            <h2>سجل مشتريات الزبون</h2>
-
-            <div class="card">
-
-                <p>
-                    اسم المستخدم:
-                    {{ customer.username or 'بدون اسم مستخدم' }}
-                </p>
-
-                <p>
-                    Telegram ID:
-                    {{ user_id }}
-                </p>
-
-                <p>
-                    إجمالي الطلبات:
-                    {{ customer.total_orders }}
-                </p>
-
-                <p>
-                    الطلبات المكتملة:
-                    {{ customer.completed_orders }}
-                </p>
-
-            </div>
-
-            <h3>الطلبات</h3>
-
-            {% for order in orders %}
-
-            <div class="card">
-
-                <p>
-                    رقم الطلب:
-                    {{ order.id }}
-                </p>
-
-                <p>
-                    المنتج:
-                    {{ order.product }}
-                </p>
-
-                <p>
-                    الحالة:
-                    {{ order.status }}
-                </p>
-
-                <p>
-                    التاريخ:
-                    {{ order.created_at }}
-                </p>
-
-            </div>
-
-            {% else %}
-
-            <p>لا توجد طلبات.</p>
-
-            {% endfor %}
-
-            <p>
-                <a href="/admin/customers">
-                    العودة إلى قائمة الزبائن
-                </a>
-            </p>
-
+        <div class="card">
+        <p>اسم المستخدم: {{customer.username or 'بدون اسم مستخدم'}}</p>
+        <p>Telegram ID: {{user_id}}</p>
+        <p>إجمالي الطلبات: {{customer.total_orders}}</p>
+        <p>الطلبات المكتملة: {{customer.completed_orders}}</p>
         </div>
 
+        <h3>الطلبات والمدفوعات</h3>
+
+        {% for o in orders %}
+        <div class="card">
+        <p>رقم الطلب: {{o.id}}</p>
+        <p>المنتج: {{o.product}}</p>
+        <p>حالة الطلب: {{o.status}}</p>
+        <p>المبلغ الإجمالي: {{o.total_amount if o.total_amount is not none else 'غير محدد'}} DZD</p>
+        <p>المبلغ المدفوع: {{o.amount_paid or 0}} DZD</p>
+        <p>حالة الدفع: {{o.payment_status or 'غير مدفوع'}}</p>
+        <p>طريقة الدفع: {{o.payment_method or 'غير محددة'}}</p>
+        <a href="/admin/invoices/{{o.id}}">عرض الفاتورة</a>
+        </div>
+        {% else %}
+        <p>لا توجد طلبات.</p>
+        {% endfor %}
+
+        <p><a href="/admin/customers">العودة إلى قائمة الزبائن</a></p>
+        </div>
         </body>
         </html>
-
-        """
-
-        return render_template_string(
-            html,
-            customer=customer,
-            orders=orders,
-            user_id=user_id
-        )
+        """, customer=customer, orders=orders, user_id=user_id)
 
     finally:
         con.close()
@@ -2033,14 +1435,13 @@ def admin_customer_details(user_id):
 # START APPLICATION
 # =========================
 
-# إنشاء الجداول إذا لم تكن موجودة.
-# لا يحذف هذا الأمر المنتجات أو الطلبات الموجودة.
+# ينشئ الجداول والأعمدة الناقصة فقط.
+# لا يحذف المنتجات أو الطلبات أو بيانات الزبائن.
 
 init_db()
 
 
 if __name__ == "__main__":
-
     app.run(
         host="0.0.0.0",
         port=int(os.getenv("PORT", 10000))
