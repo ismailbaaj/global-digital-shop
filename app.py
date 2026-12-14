@@ -1348,6 +1348,7 @@ def admin_customer_details(user_id):
         con.close()
 
 
+
 # =========================
 # FINANCIAL MANAGEMENT
 # =========================
@@ -1363,7 +1364,7 @@ def admin_finance():
     try:
         with con.cursor() as cur:
 
-            # إجمالي المبالغ المستلمة الحالية من الطلبات
+            # إجمالي المبالغ المستلمة حالياً من الطلبات
             cur.execute("""
                 SELECT COALESCE(SUM(amount_paid), 0) AS total
                 FROM orders
@@ -1377,15 +1378,15 @@ def admin_finance():
             """)
             total_expenses = cur.fetchone()["total"]
 
-            # صافي الربح
+            # صافي الربح التقديري
             net_profit = total_revenue - total_expenses
 
-            # إيرادات الشهر الحالي من سجل الحركات
+            # إيرادات الشهر الحالي من سجل حركات الدفع
+            # نحتسب الحركات السالبة أيضاً لتصحيح الاسترجاعات
             cur.execute("""
                 SELECT COALESCE(SUM(amount), 0) AS total
                 FROM payment_transactions
-                WHERE amount > 0
-                  AND date_trunc('month', created_at) =
+                WHERE date_trunc('month', created_at) =
                       date_trunc('month', CURRENT_DATE)
             """)
             monthly_revenue = cur.fetchone()["total"]
@@ -1405,8 +1406,7 @@ def admin_finance():
             cur.execute("""
                 SELECT COALESCE(SUM(amount), 0) AS total
                 FROM payment_transactions
-                WHERE amount > 0
-                  AND created_at::date = CURRENT_DATE
+                WHERE created_at::date = CURRENT_DATE
             """)
             daily_revenue = cur.fetchone()["total"]
 
@@ -1422,23 +1422,21 @@ def admin_finance():
 
             # أحدث المصاريف
             cur.execute("""
-                SELECT * FROM expenses
+                SELECT *
+                FROM expenses
                 ORDER BY expense_date DESC, id DESC
                 LIMIT 10
             """)
             recent_expenses = cur.fetchall()
 
-            # التقرير الشهري
+            # التقرير الشهري المصحح
+            # نجمع الإيرادات والمصاريف لكل شهر بعد UNION ALL
             cur.execute("""
-                SELECT
-                    TO_CHAR(month_date, 'YYYY-MM') AS month,
-                    revenue,
-                    expenses,
-                    revenue - expenses AS profit
-                FROM (
+                WITH combined AS (
+
                     SELECT
                         date_trunc('month', created_at)::date AS month_date,
-                        SUM(amount) FILTER (WHERE amount > 0) AS revenue,
+                        COALESCE(SUM(amount), 0) AS revenue,
                         0::numeric AS expenses
                     FROM payment_transactions
                     GROUP BY date_trunc('month', created_at)
@@ -1448,17 +1446,27 @@ def admin_finance():
                     SELECT
                         date_trunc('month', expense_date)::date AS month_date,
                         0::numeric AS revenue,
-                        SUM(amount) AS expenses
+                        COALESCE(SUM(amount), 0) AS expenses
                     FROM expenses
                     GROUP BY date_trunc('month', expense_date)
-                ) AS combined
+                )
+
+                SELECT
+                    TO_CHAR(month_date, 'YYYY-MM') AS month,
+                    COALESCE(SUM(revenue), 0) AS revenue,
+                    COALESCE(SUM(expenses), 0) AS expenses,
+                    COALESCE(SUM(revenue), 0) -
+                    COALESCE(SUM(expenses), 0) AS profit
+                FROM combined
                 GROUP BY month_date
                 ORDER BY month_date DESC
                 LIMIT 12
             """)
+
             monthly_rows = cur.fetchall()
 
-        return render_template_string(FINANCE_HTML,
+        return render_template_string(
+            FINANCE_HTML,
             total_revenue=total_revenue,
             total_expenses=total_expenses,
             net_profit=net_profit,
@@ -1472,105 +1480,14 @@ def admin_finance():
             monthly_rows=monthly_rows
         )
 
+    except Exception:
+        con.rollback()
+        app.logger.exception("Financial dashboard error")
+        return "حدث خطأ أثناء تحميل الإدارة المالية. راجع سجلات Render.", 500
+
     finally:
         con.close()
 
-
-FINANCE_HTML = """
-<!DOCTYPE html>
-<html lang="ar" dir="rtl">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>الإدارة المالية - GDS</title>
-<style>
-*{box-sizing:border-box}
-body{margin:0;background:#f3f5f9;color:#26334a;font-family:Arial}
-.container{max-width:1100px;margin:auto;padding:20px}
-h1,h2{color:#142743}
-a{text-decoration:none}
-.nav a{display:inline-block;background:#142743;color:white;padding:11px 15px;border-radius:8px;margin:4px}
-.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:20px 0}
-.card{background:white;padding:18px;border-radius:12px;border:1px solid #e5eaf1}
-.card span{color:#748197;font-size:13px}
-.card strong{display:block;margin-top:12px;font-size:24px;color:#bd9140;overflow-wrap:anywhere}
-table{width:100%;border-collapse:collapse;background:white;margin-top:12px}
-td,th{padding:12px;border-bottom:1px solid #e5eaf1;text-align:right}
-th{background:#142743;color:white}
-.section{background:white;padding:18px;border-radius:12px;margin-top:20px;overflow-x:auto}
-@media(max-width:700px){.cards{grid-template-columns:1fr 1fr}.container{padding:12px}}
-</style>
-</head>
-<body>
-<div class="container">
-<h1>الإدارة المالية</h1>
-<p>Global Digital Shop — Financial Management</p>
-
-<div class="nav">
-<a href="/admin">لوحة الإدارة</a>
-<a href="/admin/expenses">إدارة المصاريف</a>
-<a href="/admin/finance">التقارير المالية</a>
-</div>
-
-<h2>الملخص المالي العام</h2>
-<div class="cards">
-<div class="card"><span>إجمالي الإيرادات المسجلة (DZD)</span><strong>{{total_revenue}}</strong></div>
-<div class="card"><span>إجمالي المصاريف (DZD)</span><strong>{{total_expenses}}</strong></div>
-<div class="card"><span>صافي الربح التقديري (DZD)</span><strong>{{net_profit}}</strong></div>
-</div>
-
-<h2>ملخص اليوم</h2>
-<div class="cards">
-<div class="card"><span>إيرادات اليوم من سجل الدفع</span><strong>{{daily_revenue}}</strong></div>
-<div class="card"><span>مصاريف اليوم</span><strong>{{daily_expenses}}</strong></div>
-<div class="card"><span>صافي اليوم</span><strong>{{daily_profit}}</strong></div>
-</div>
-
-<h2>ملخص الشهر الحالي</h2>
-<div class="cards">
-<div class="card"><span>إيرادات الشهر من سجل الدفع</span><strong>{{monthly_revenue}}</strong></div>
-<div class="card"><span>مصاريف الشهر</span><strong>{{monthly_expenses}}</strong></div>
-<div class="card"><span>صافي الشهر</span><strong>{{monthly_profit}}</strong></div>
-</div>
-
-<div class="section">
-<h2>التقرير الشهري</h2>
-<p>الإيرادات هنا مبنية على حركات الدفع المسجلة منذ تفعيل سجل الحركات.</p>
-<table>
-<tr><th>الشهر</th><th>الإيرادات</th><th>المصاريف</th><th>الصافي</th></tr>
-{% for r in monthly_rows %}
-<tr>
-<td>{{r.month}}</td>
-<td>{{r.revenue}}</td>
-<td>{{r.expenses}}</td>
-<td>{{r.profit}}</td>
-</tr>
-{% else %}
-<tr><td colspan="4">لا توجد بيانات شهرية مسجلة بعد.</td></tr>
-{% endfor %}
-</table>
-</div>
-
-<div class="section">
-<h2>أحدث المصاريف</h2>
-<table>
-<tr><th>البيان</th><th>التصنيف</th><th>المبلغ</th><th>التاريخ</th></tr>
-{% for e in recent_expenses %}
-<tr>
-<td>{{e.title}}</td>
-<td>{{e.category}}</td>
-<td>{{e.amount}}</td>
-<td>{{e.expense_date}}</td>
-</tr>
-{% else %}
-<tr><td colspan="4">لا توجد مصاريف مسجلة.</td></tr>
-{% endfor %}
-</table>
-</div>
-</div>
-</body>
-</html>
-"""
 
 
 # =========================
