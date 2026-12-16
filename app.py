@@ -718,18 +718,237 @@ def create_order(chat_id, username, product_id):
 # TELEGRAM ADMIN COMMANDS
 # =====================================================
 
-def admin_help(chat_id):
+def admin_panel(chat_id):
+    keyboard = {
+        "inline_keyboard": [
+            [
+                {"text": "📦 الطلبات", "callback_data": "adm:orders"},
+                {"text": "🛍️ المنتجات", "callback_data": "adm:products"}
+            ],
+            [
+                {"text": "👥 الزبائن", "callback_data": "adm:customers"},
+                {"text": "📊 الإحصائيات", "callback_data": "adm:stats"}
+            ],
+            [
+                {"text": "🔄 تحديث", "callback_data": "adm:home"}
+            ]
+        ]
+    }
     send(
         chat_id,
-        "👨‍💼 إدارة Global Digital Shop\n\n"
-        "/add الاسم | القسم | السعر\n"
-        "/price رقم_المنتج السعر\n"
-        "/delete رقم_المنتج\n"
-        "/products\n"
-        "/orders\n"
-        "/done رقم_الطلب\n"
-        "/reject رقم_الطلب"
+        "👨‍💼 لوحة إدارة Global Digital Shop\n\n"
+        "اختر القسم الذي تريد إدارته.\n"
+        "يمكنك أيضاً استعمال /add و /price و /delete لإدارة المنتجات.",
+        keyboard
     )
+
+
+def admin_help(chat_id):
+    admin_panel(chat_id)
+
+
+def admin_stats(chat_id):
+    con = db()
+    try:
+        with con.cursor() as cur:
+            cur.execute("""
+                SELECT
+                    COUNT(*) AS total_orders,
+                    COUNT(*) FILTER (WHERE status = 'جديد') AS new_orders,
+                    COUNT(*) FILTER (WHERE status = 'قيد المعالجة') AS processing_orders,
+                    COUNT(*) FILTER (WHERE status = 'مكتمل') AS completed_orders,
+                    COUNT(*) FILTER (WHERE status = 'مرفوض') AS rejected_orders,
+                    COALESCE(SUM(amount_paid), 0) AS collected
+                FROM orders
+            """)
+            orders = cur.fetchone()
+            cur.execute("SELECT COUNT(*) AS n FROM products")
+            products = cur.fetchone()["n"]
+            cur.execute("SELECT COUNT(DISTINCT user_id) AS n FROM orders")
+            customers = cur.fetchone()["n"]
+            cur.execute("""
+                SELECT COALESCE(SUM(amount_paid), 0) AS n
+                FROM orders
+                WHERE created_at >= date_trunc('month', CURRENT_DATE)
+            """)
+            monthly = cur.fetchone()["n"]
+
+        send(
+            chat_id,
+            "📊 إحصائيات المتجر\n\n"
+            f"📦 إجمالي الطلبات: {orders['total_orders']}\n"
+            f"🆕 طلبات جديدة: {orders['new_orders']}\n"
+            f"⚙️ قيد المعالجة: {orders['processing_orders']}\n"
+            f"✅ مكتملة: {orders['completed_orders']}\n"
+            f"❌ مرفوضة: {orders['rejected_orders']}\n"
+            f"👥 عدد الزبائن: {customers}\n"
+            f"🛍️ عدد المنتجات: {products}\n"
+            f"💰 إجمالي المبالغ المحصلة: {orders['collected']} DZD\n"
+            f"📅 المحصل هذا الشهر: {monthly} DZD",
+            {"inline_keyboard": [[{"text": "⬅️ لوحة الإدارة", "callback_data": "adm:home"}]]}
+        )
+    finally:
+        con.close()
+
+
+def admin_orders(chat_id):
+    con = db()
+    try:
+        with con.cursor() as cur:
+            cur.execute("""
+                SELECT id, user_id, username, product, status,
+                       total_amount, payment_status, created_at
+                FROM orders
+                ORDER BY id DESC
+                LIMIT 8
+            """)
+            rows = cur.fetchall()
+
+        if not rows:
+            send(chat_id, "لا توجد طلبات حتى الآن.", {
+                "inline_keyboard": [[{"text": "⬅️ لوحة الإدارة", "callback_data": "adm:home"}]]
+            })
+            return
+
+        for order in rows:
+            text = (
+                f"📦 الطلب #{order['id']}\n"
+                f"المنتج: {order['product']}\n"
+                f"الزبون: @{order['username'] or 'بدون اسم'}\n"
+                f"الحالة: {order['status']}\n"
+                f"الدفع: {order['payment_status']}\n"
+                f"الإجمالي: {order['total_amount'] if order['total_amount'] is not None else 'غير محدد'} DZD"
+            )
+            keyboard = {"inline_keyboard": [
+                [
+                    {"text": "⚙️ معالجة", "callback_data": f"adm:st:{order['id']}:processing"},
+                    {"text": "✅ مكتمل", "callback_data": f"adm:st:{order['id']}:done"}
+                ],
+                [
+                    {"text": "❌ رفض", "callback_data": f"adm:st:{order['id']}:reject"}
+                ]
+            ]}
+            send(chat_id, text, keyboard)
+        send(chat_id, "إدارة الطلبات — آخر 8 طلبات.", {
+            "inline_keyboard": [[{"text": "⬅️ لوحة الإدارة", "callback_data": "adm:home"}]]
+        })
+    finally:
+        con.close()
+
+
+def admin_products(chat_id):
+    con = db()
+    try:
+        with con.cursor() as cur:
+            cur.execute("""
+                SELECT id, name, category, price
+                FROM products
+                ORDER BY id DESC
+                LIMIT 15
+            """)
+            rows = cur.fetchall()
+        if not rows:
+            send(chat_id, "لا توجد منتجات. أضف منتجاً بالأمر /add")
+            return
+        lines = [
+            f"#{x['id']} — {x['name']}\n{ x['category'] } · {x['price']} DZD"
+            for x in rows
+        ]
+        send(chat_id, "🛍️ أحدث المنتجات\n\n" + "\n\n".join(lines), {
+            "inline_keyboard": [[{"text": "⬅️ لوحة الإدارة", "callback_data": "adm:home"}]]
+        })
+    finally:
+        con.close()
+
+
+def admin_customers(chat_id):
+    con = db()
+    try:
+        with con.cursor() as cur:
+            cur.execute("""
+                SELECT user_id,
+                       (ARRAY_AGG(username ORDER BY created_at DESC))[1] AS username,
+                       COUNT(*) AS total_orders,
+                       COUNT(*) FILTER (WHERE status = 'مكتمل') AS completed_orders,
+                       MAX(created_at) AS last_order
+                FROM orders
+                GROUP BY user_id
+                ORDER BY MAX(created_at) DESC NULLS LAST
+                LIMIT 12
+            """)
+            rows = cur.fetchall()
+        if not rows:
+            send(chat_id, "لا يوجد زبائن مسجلون بعد.")
+            return
+        lines = [
+            f"👤 @{x['username'] or 'بدون اسم'}\n"
+            f"Telegram ID: {x['user_id']}\n"
+            f"الطلبات: {x['total_orders']} | المكتملة: {x['completed_orders']}"
+            for x in rows
+        ]
+        send(chat_id, "👥 أحدث الزبائن\n\n" + "\n\n".join(lines), {
+            "inline_keyboard": [[{"text": "⬅️ لوحة الإدارة", "callback_data": "adm:home"}]]
+        })
+    finally:
+        con.close()
+
+
+def handle_admin_callback(chat_id, data):
+    # All admin callbacks are re-authorized; button payloads are never trusted alone.
+    if not is_admin(chat_id):
+        return
+    parts = data.split(":")
+    if len(parts) == 2 and parts[0] == "adm":
+        action = parts[1]
+        if action == "home":
+            admin_panel(chat_id)
+        elif action == "orders":
+            admin_orders(chat_id)
+        elif action == "products":
+            admin_products(chat_id)
+        elif action == "customers":
+            admin_customers(chat_id)
+        elif action == "stats":
+            admin_stats(chat_id)
+        return
+
+    if len(parts) == 4 and parts[:2] == ["adm", "st"]:
+        try:
+            order_id = valid_id(parts[2])
+        except ValueError:
+            send(chat_id, "رقم الطلب غير صحيح.")
+            return
+        status_map = {
+            "processing": "قيد المعالجة",
+            "done": "مكتمل",
+            "reject": "مرفوض"
+        }
+        status = status_map.get(parts[3])
+        if not status:
+            send(chat_id, "حالة الطلب غير صالحة.")
+            return
+        con = db()
+        try:
+            with con.cursor() as cur:
+                cur.execute("""
+                    UPDATE orders
+                    SET status = %s
+                    WHERE id = %s
+                    RETURNING user_id, product
+                """, (status, order_id))
+                order = cur.fetchone()
+            con.commit()
+            if not order:
+                send(chat_id, "الطلب غير موجود.")
+                return
+            send(order["user_id"], f"🔔 تم تحديث طلبك رقم {order_id} إلى: {status}")
+            send(chat_id, f"✅ تم تحديث الطلب #{order_id} إلى: {status}")
+        except Exception:
+            con.rollback()
+            app.logger.exception("Telegram admin status update failed")
+            send(chat_id, "تعذر تحديث الطلب حالياً.")
+        finally:
+            con.close()
 
 
 def handle_admin(chat_id, message):
@@ -823,6 +1042,17 @@ def handle_admin(chat_id, message):
 
                 except ValueError:
                     send(chat_id, "رقم المنتج غير صحيح.")
+
+            elif message == "/stats":
+                # Close this command's cursor/connection before the dedicated report query.
+                con.commit()
+                admin_stats(chat_id)
+                return
+
+            elif message == "/customers":
+                con.commit()
+                admin_customers(chat_id)
+                return
 
             elif message == "/products":
 
@@ -980,7 +1210,13 @@ def webhook():
             data = query.get("data", "")
             username = query.get("from", {}).get("username", "")
 
-            if data.startswith("cat:"):
+            if data.startswith("adm:"):
+                if is_admin(chat_id):
+                    handle_admin_callback(chat_id, data)
+                else:
+                    send(chat_id, "هذا القسم مخصص لإدارة المتجر فقط.")
+
+            elif data.startswith("cat:"):
                 index = int(data.split(":", 1)[1])
 
                 if 0 <= index < len(CATEGORIES):
