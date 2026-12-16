@@ -113,6 +113,19 @@ def init_db():
             """)
 
             cur.execute("""
+                ALTER TABLE products ADD COLUMN IF NOT EXISTS currency TEXT NOT NULL DEFAULT 'DZD'
+            """)
+            cur.execute("""
+                ALTER TABLE products ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT ''
+            """)
+            cur.execute("""
+                ALTER TABLE products ADD COLUMN IF NOT EXISTS product_type TEXT NOT NULL DEFAULT 'digital'
+            """)
+            cur.execute("""
+                ALTER TABLE products ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT TRUE
+            """)
+
+            cur.execute("""
                 CREATE TABLE IF NOT EXISTS orders (
                     id SERIAL PRIMARY KEY,
                     user_id TEXT NOT NULL,
@@ -121,6 +134,23 @@ def init_db():
                     status TEXT DEFAULT 'جديد',
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
+            """)
+
+            cur.execute("""
+                ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_name TEXT
+            """)
+            cur.execute("""
+                ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_contact TEXT
+            """)
+            cur.execute("""
+                ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_token TEXT
+            """)
+            cur.execute("""
+                ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_payment_method TEXT
+            """)
+            cur.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS uq_orders_customer_token
+                ON orders(customer_token) WHERE customer_token IS NOT NULL
             """)
 
             # Safe additive migrations only.
@@ -626,9 +656,9 @@ def show_products(chat_id, category):
     try:
         with con.cursor() as cur:
             cur.execute("""
-                SELECT id, name, price
+                SELECT id, name, price, currency
                 FROM products
-                WHERE category = %s
+                WHERE category = %s AND active=TRUE
                 ORDER BY id
             """, (category,))
 
@@ -645,7 +675,7 @@ def show_products(chat_id, category):
         "inline_keyboard": [
             [
                 {
-                    "text": f"{p['name']} - {p['price']} DZD",
+                    "text": f"{p['name']} - {p['price']} {p.get('currency') or 'DZD'}",
                     "callback_data": f"prod:{p['id']}"
                 }
             ]
@@ -665,7 +695,7 @@ def show_product(chat_id, product_id):
             cur.execute("""
                 SELECT *
                 FROM products
-                WHERE id = %s
+                WHERE id = %s AND active=TRUE
             """, (product_id,))
 
             product = cur.fetchone()
@@ -680,7 +710,7 @@ def show_product(chat_id, product_id):
     message = (
         f"🛍️ {product['name']}\n"
         f"📂 القسم: {product['category']}\n"
-        f"💰 السعر: {product['price']} DZD"
+        f"💰 السعر: {product['price']} {product.get('currency') or 'DZD'}"
     )
 
     keyboard = {
@@ -707,15 +737,15 @@ def create_order(chat_id, username, product_id):
         with con.cursor() as cur:
 
             cur.execute("""
-                SELECT name, price
+                SELECT name, price, currency, active
                 FROM products
                 WHERE id = %s
             """, (product_id,))
 
             product = cur.fetchone()
 
-            if not product:
-                send(chat_id, "المنتج غير موجود.")
+            if not product or not product.get("active", True):
+                send(chat_id, "المنتج غير متاح حالياً.")
                 return
 
             # FIX: ignore a repeated tap on "order now" within one minute.
@@ -747,15 +777,17 @@ def create_order(chat_id, username, product_id):
                     product,
                     total_amount,
                     amount_paid,
-                    payment_status
+                    payment_status,
+                    currency
                 )
-                VALUES (%s, %s, %s, %s, 0, 'غير مدفوع')
+                VALUES (%s, %s, %s, %s, 0, 'غير مدفوع', %s)
                 RETURNING id
             """, (
                 str(chat_id),
                 username or None,
                 product["name"],
-                total
+                total,
+                product.get("currency") or "DZD"
             ))
 
             order_id = cur.fetchone()["id"]
@@ -775,7 +807,7 @@ def create_order(chat_id, username, product_id):
         chat_id,
         f"✅ تم تسجيل طلبك رقم {order_id}.\n"
         f"المنتج: {product['name']}\n"
-        f"المبلغ: {total} DZD\n"
+        f"المبلغ: {total} {product.get('currency') or 'DZD'}\n"
         f"حالة الدفع: غير مدفوع."
     )
 
@@ -785,7 +817,7 @@ def create_order(chat_id, username, product_id):
             f"📦 طلب جديد رقم {order_id}\n"
             f"الزبون: @{username or 'بدون اسم'}\n"
             f"المنتج: {product['name']}\n"
-            f"المبلغ: {total} DZD\n"
+            f"المبلغ: {total} {product.get('currency') or 'DZD'}\n"
             f"Telegram ID: {chat_id}"
         )
 
@@ -794,17 +826,41 @@ def create_order(chat_id, username, product_id):
 # TELEGRAM ADMIN COMMANDS
 # =====================================================
 
+def admin_menu():
+    return {
+        "keyboard": [
+            [
+                {"text": "📦 الطلبات"},
+                {"text": "🛍️ المنتجات"}
+            ],
+            [
+                {"text": "💰 المحفظة"},
+                {"text": "ℹ️ تعليمات الإدارة"}
+            ],
+            [
+                {"text": "➕ إضافة منتج"}
+            ]
+        ],
+        "resize_keyboard": True,
+        "is_persistent": True
+    }
+
+
 def admin_help(chat_id):
     send(
         chat_id,
-        "👨‍💼 إدارة Global Digital Shop\n\n"
+        "👨‍💼 لوحة إدارة Global Digital Shop\n\n"
+        "اختر قسماً من الأزرار أسفل الشاشة، أو استخدم الأوامر:\n\n"
+        "/admin — فتح لوحة الإدارة\n"
         "/add الاسم | القسم | السعر\n"
         "/price رقم_المنتج السعر\n"
         "/delete رقم_المنتج\n"
-        "/products\n"
-        "/orders\n"
+        "/products — عرض المنتجات\n"
+        "/orders — عرض الطلبات\n"
+        "/wallet — عرض محفظة المتجر\n"
         "/done رقم_الطلب\n"
-        "/reject رقم_الطلب"
+        "/reject رقم_الطلب",
+        admin_menu()
     )
 
 
@@ -815,7 +871,7 @@ def handle_admin(chat_id, message):
     try:
         with con.cursor() as cur:
 
-            if message == "/admin":
+            if message in ("/admin", "/start"):
                 admin_help(chat_id)
                 return
 
@@ -900,6 +956,59 @@ def handle_admin(chat_id, message):
                 except ValueError:
                     send(chat_id, "رقم المنتج غير صحيح.")
 
+            elif message in ("/wallet", "💰 المحفظة"):
+
+                cur.execute("""
+                    SELECT a.provider, a.currency, a.account_label,
+                        COALESCE(SUM(CASE
+                            WHEN t.transaction_type IN ('قبض','تسوية') THEN t.amount
+                            ELSE -t.amount END), 0) AS balance,
+                        COUNT(t.id) AS transaction_count
+                    FROM merchant_wallet_accounts a
+                    LEFT JOIN merchant_wallet_transactions t ON t.account_id = a.id
+                    GROUP BY a.id, a.provider, a.currency, a.account_label
+                    ORDER BY CASE WHEN a.provider='PayPal' THEN 1 ELSE 2 END
+                """)
+                accounts = cur.fetchall()
+
+                cur.execute("""
+                    SELECT a.provider, a.currency, t.transaction_type,
+                           t.amount, t.provider_reference, t.created_at, t.order_id
+                    FROM merchant_wallet_transactions t
+                    JOIN merchant_wallet_accounts a ON a.id=t.account_id
+                    ORDER BY t.created_at DESC, t.id DESC
+                    LIMIT 5
+                """)
+                recent = cur.fetchall()
+
+                lines = ["💰 محفظة متجر Global Digital Shop", ""]
+                for account in accounts:
+                    balance = Decimal(str(account["balance"] or 0))
+                    lines.append(
+                        f"{'🅿️' if account['provider']=='PayPal' else '📱'} "
+                        f"{account['provider']}: {balance:,.2f} {account['currency']}"
+                    )
+                    lines.append(f"   الحركات المسجلة: {account['transaction_count']}")
+
+                if recent:
+                    lines.extend(["", "🧾 آخر الحركات:"])
+                    for tx in recent:
+                        date_text = tx["created_at"].strftime("%Y-%m-%d %H:%M") if tx["created_at"] else ""
+                        ref_text = f" | مرجع: {tx['provider_reference']}" if tx["provider_reference"] else ""
+                        order_text = f" | طلب #{tx['order_id']}" if tx["order_id"] else ""
+                        lines.append(
+                            f"• {tx['transaction_type']} {Decimal(str(tx['amount'])):,.2f} "
+                            f"{tx['currency']} — {tx['provider']} ({date_text}){ref_text}{order_text}"
+                        )
+                else:
+                    lines.extend(["", "لا توجد حركات مالية مسجلة بعد."])
+
+                lines.extend([
+                    "", "ℹ️ الأرصدة محاسبية حسب الحركات المسجلة في قاعدة البيانات.",
+                    "التحقق من PayPal الشخصي وBaridiMob يدوي، ولا تعرض هذه اللوحة بيانات الدخول."
+                ])
+                send(chat_id, "\n".join(lines), admin_menu())
+
             elif message == "/products":
 
                 cur.execute("""
@@ -911,7 +1020,7 @@ def handle_admin(chat_id, message):
                 rows = cur.fetchall()
 
                 result = "\n".join(
-                    f"#{p['id']} - {p['name']} - {p['price']} DZD"
+                    f"#{p['id']} - {p['name']} - {p['price']} {p.get('currency') or 'DZD'}"
                     for p in rows
                 )
 
@@ -981,6 +1090,105 @@ def handle_admin(chat_id, message):
     finally:
         con.close()
 
+
+# =====================================================
+# PUBLIC STOREFRONT AND CUSTOMER ORDERS
+# =====================================================
+
+STOREFRONT_HTML = """<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#101b31"><title>Global Digital Shop | المتجر</title>
+<style>
+:root{--navy:#101b31;--gold:#d5a94f;--bg:#f4f6fa;--ink:#202c40;--muted:#718096;--line:#e6ebf2}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font-family:Arial,"Segoe UI",sans-serif}.top{background:linear-gradient(120deg,#0b1425,#1c3559);color:#fff;padding:24px max(5%,calc((100% - 1160px)/2)) 50px}.nav{display:flex;justify-content:space-between;align-items:center;gap:15px}.brand{font-weight:900;letter-spacing:1px}.brand span{color:var(--gold)}.nav a{color:#fff;text-decoration:none;font-size:13px}.hero{max-width:1160px;margin:40px auto 0}.hero small{color:var(--gold);letter-spacing:2px}.hero h1{font-size:clamp(28px,5vw,48px);max-width:680px;line-height:1.25;margin:13px 0}.hero p{color:#c8d2e1;line-height:1.9;max-width:650px}.wrap{max-width:1160px;margin:28px auto;padding:0 18px}.filters{display:flex;gap:9px;flex-wrap:wrap;margin-bottom:20px}.filters a{padding:9px 13px;background:#fff;border:1px solid var(--line);border-radius:30px;color:var(--ink);text-decoration:none;font-size:12px}.filters a.on{background:var(--navy);color:#fff}.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}.card{background:#fff;border:1px solid var(--line);border-radius:16px;padding:20px;box-shadow:0 8px 25px #14243b08;display:flex;flex-direction:column;min-height:205px}.tag{font-size:10px;color:#98732e;background:#fbf5e8;padding:6px 9px;border-radius:20px;align-self:flex-start}.card h3{font-size:17px;margin:15px 0 7px}.desc{font-size:12px;color:var(--muted);line-height:1.8;flex:1}.price{font-size:19px;font-weight:800;margin:15px 0}.btn{display:inline-block;text-align:center;background:var(--gold);color:#142139;text-decoration:none;border:0;border-radius:9px;padding:12px;font-weight:bold;font-size:12px}.empty{background:#fff;border:1px dashed #ccd5e1;border-radius:14px;padding:35px;text-align:center;color:var(--muted)}footer{text-align:center;padding:35px 15px;color:#8993a2;font-size:11px}@media(max-width:800px){.grid{grid-template-columns:repeat(2,minmax(0,1fr)}}@media(max-width:520px){.grid{grid-template-columns:1fr}.top{padding-bottom:35px}.hero{margin-top:30px}}
+</style></head><body><header class="top"><div class="nav"><div class="brand">GLOBAL DIGITAL <span>SHOP</span></div><a href="#products">تصفح المنتجات</a></div><div class="hero"><small>YOUR DIGITAL WORLD</small><h1>كل ما تحتاجه رقمياً، في مكان واحد.</h1><p>منتجات رقمية واشتراكات وخدمات مختارة. اختر المنتج، أنشئ طلبك، وتابع حالته من صفحة الطلب.</p></div></header><main class="wrap"><div class="filters"><a class="{% if not selected %}on{% endif %}" href="/">الكل</a>{% for c in categories %}<a class="{% if selected==c %}on{% endif %}" href="/?category={{ c|urlencode }}">{{c}}</a>{% endfor %}</div><section class="grid" id="products">{% for p in products %}<article class="card"><span class="tag">{{p.category}}</span><h3>{{p.name}}</h3><div class="desc">{{p.description or 'منتج رقمي متاح للطلب من متجر GDS.'}}</div><div class="price">{{p.price}} {{p.currency or 'DZD'}}</div><a class="btn" href="/product/{{p.id}}">عرض التفاصيل والطلب</a></article>{% else %}<div class="empty">لا توجد منتجات منشورة حالياً. نعمل على إضافة المنتجات قريباً.</div>{% endfor %}</section></main><footer>© {{year}} Global Digital Shop · GDS</footer></body></html>"""
+
+PRODUCT_HTML = """<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{p.name}} | GDS</title><style>body{margin:0;background:#f4f6fa;font-family:Arial;color:#202c40}.box{max-width:650px;margin:7vh auto;background:#fff;padding:28px;border-radius:17px;box-shadow:0 10px 35px #14243b10}.back{color:#94702e;text-decoration:none}.muted{color:#718096;line-height:1.9;font-size:14px}.price{font-size:26px;font-weight:bold;margin:20px 0}.field{display:block;width:100%;padding:13px;margin:9px 0;border:1px solid #dce3ec;border-radius:9px;box-sizing:border-box}button{width:100%;padding:14px;background:#d5a94f;border:0;border-radius:9px;font-weight:bold;font-size:14px}.note{font-size:12px;color:#718096;line-height:1.8}</style></head><body><main class="box"><a class="back" href="/">← العودة للمتجر</a><h1>{{p.name}}</h1><p class="muted">{{p.description or 'منتج رقمي من Global Digital Shop.'}}</p><div class="price">{{p.price}} {{p.currency or 'DZD'}}</div><h3>إنشاء طلب جديد</h3><form method="post"><input type="hidden" name="_csrf_token" value="{{csrf_token_value}}"><input class="field" name="customer_name" placeholder="الاسم الكامل" maxlength="120" required><input class="field" name="customer_contact" placeholder="رقم الهاتف أو البريد الإلكتروني" maxlength="180" required><select class="field" name="payment_method" required><option value="">اختر وسيلة الدفع</option>{% if (p.currency or 'DZD')=='USD' %}<option value="PayPal">PayPal — USD</option>{% else %}<option value="BaridiMob">BaridiMob — DZD</option>{% endif %}</select><button type="submit">تأكيد إنشاء الطلب</button></form><p class="note">إنشاء الطلب لا يعني أن الدفع تم. لن يتم اعتماد الدفع أو تسليم المنتج إلا بعد التحقق الفعلي من وصول المبلغ إلى حساب المتجر.</p></main></body></html>"""
+
+ORDER_HTML = """<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>طلبك | GDS</title><style>body{margin:0;background:#f4f6fa;font-family:Arial;color:#202c40}.box{max-width:620px;margin:7vh auto;background:#fff;padding:28px;border-radius:16px}.pill{display:inline-block;background:#fff4dc;color:#8a651e;padding:8px 12px;border-radius:20px;font-size:12px}.muted{color:#718096;line-height:1.9}.btn{display:inline-block;margin-top:18px;color:#98732e}</style></head><body><main class="box"><h1>تم تسجيل طلبك بنجاح</h1><div class="pill">رقم الطلب #{{o.id}}</div><h2>{{o.product}}</h2><p>المبلغ المطلوب: <b>{{o.total_amount}} {{o.currency}}</b></p><p>حالة الطلب: <b>{{o.status}}</b></p><p>حالة الدفع: <b>{{o.payment_status}}</b></p><p class="muted">وسيلة الدفع المختارة: {{o.customer_payment_method or 'غير محددة'}}.<br>سيتم التواصل معك عبر بيانات الاتصال التي أدخلتها لتزويدك بتعليمات الدفع. لا ترسل أي كلمة مرور أو رمز تحقق. لا تعتبر صورة الإيصال دليلاً على استلام المتجر للأموال؛ يتم اعتماد الدفع بعد التحقق من الحساب المستلم.</p>{% if o.delivery_content %}<section style="background:#eef8f1;border:1px solid #cfe8d6;padding:16px;border-radius:12px;margin-top:18px"><h3>🎉 بيانات التسليم</h3><p style="white-space:pre-wrap;line-height:1.9">{{o.delivery_content}}</p></section>{% endif %}<p class="muted">احتفظ بهذا الرابط لمتابعة طلبك لاحقاً.</p><a class="btn" href="/">العودة إلى المتجر</a></main></body></html>"""
+
+@app.route("/")
+def storefront():
+    category = request.args.get("category", "").strip()
+    con = db()
+    try:
+        with con.cursor() as cur:
+            cur.execute("SELECT DISTINCT category FROM products WHERE active=TRUE ORDER BY category")
+            categories = [r["category"] for r in cur.fetchall()]
+            if category and category in categories:
+                cur.execute("SELECT id,name,category,price,currency,description FROM products WHERE active=TRUE AND category=%s ORDER BY id DESC", (category,))
+            else:
+                category = ""
+                cur.execute("SELECT id,name,category,price,currency,description FROM products WHERE active=TRUE ORDER BY id DESC")
+            products = cur.fetchall()
+        return render_template_string(STOREFRONT_HTML, products=products, categories=categories, selected=category, year=datetime.now().year)
+    finally:
+        con.close()
+
+@app.route("/product/<int:product_id>", methods=["GET", "POST"])
+def public_product(product_id):
+    con = db()
+    try:
+        with con.cursor() as cur:
+            cur.execute("SELECT * FROM products WHERE id=%s AND active=TRUE", (product_id,))
+            product = cur.fetchone()
+            if not product:
+                abort(404)
+            if not session.get("_csrf_token"):
+                session["_csrf_token"] = secrets.token_urlsafe(32)
+            if request.method == "POST":
+                name = request.form.get("customer_name", "").strip()[:120]
+                contact = request.form.get("customer_contact", "").strip()[:180]
+                method = request.form.get("payment_method", "").strip()
+                currency = product.get("currency") or "DZD"
+                expected_method = "PayPal" if currency == "USD" else "BaridiMob"
+                if not name or not contact or method != expected_method:
+                    return "تحقق من بيانات الطلب وطريقة الدفع.", 400
+                total = money(product["price"])
+                if total <= 0:
+                    return "هذا المنتج غير متاح للطلب حالياً.", 400
+                # Avoid duplicate orders caused by a double tap or browser resubmission.
+                cur.execute("""SELECT id,customer_token FROM orders
+                    WHERE user_id LIKE 'web:%' AND product=%s AND customer_contact=%s
+                    AND payment_status='غير مدفوع'
+                    AND created_at > CURRENT_TIMESTAMP - INTERVAL '2 minutes'
+                    ORDER BY id DESC LIMIT 1""", (product["name"], contact))
+                duplicate = cur.fetchone()
+                if duplicate:
+                    return redirect(f"/order/{duplicate['id']}?token={duplicate['customer_token']}")
+                token = secrets.token_urlsafe(32)
+                cur.execute("""INSERT INTO orders(user_id,username,product,total_amount,amount_paid,payment_status,currency,customer_name,customer_contact,customer_token,customer_payment_method) VALUES(%s,%s,%s,%s,0,'غير مدفوع',%s,%s,%s,%s,%s) RETURNING id""", ("web:" + secrets.token_hex(12), None, product["name"], total, currency, name, contact, token, method))
+                order_id = cur.fetchone()["id"]
+                con.commit()
+                if ADMIN_CHAT_ID:
+                    send(ADMIN_CHAT_ID, f"🛒 طلب موقع جديد #{order_id}\nالمنتج: {product['name']}\nالزبون: {name}\nالتواصل: {contact}\nالمبلغ: {total} {currency}\nالدفع: {method}")
+                return redirect(f"/order/{order_id}?token={token}")
+        return render_template_string(PRODUCT_HTML, p=product, csrf_token_value=session.get("_csrf_token", ""))
+    except Exception:
+        con.rollback()
+        app.logger.exception("Public product/order error")
+        raise
+    finally:
+        con.close()
+
+@app.route("/order/<int:order_id>")
+def public_order(order_id):
+    token = request.args.get("token", "")
+    if len(token) < 30:
+        abort(404)
+    con = db()
+    try:
+        with con.cursor() as cur:
+            cur.execute("""SELECT o.id,o.product,o.total_amount,o.currency,o.status,o.payment_status,
+                o.customer_payment_method,
+                CASE WHEN o.verified_amount_paid >= COALESCE(o.total_amount,0)
+                          AND d.status='تم الإرسال' THEN d.delivery_content ELSE NULL END AS delivery_content
+                FROM orders o LEFT JOIN deliveries d ON d.order_id=o.id
+                WHERE o.id=%s AND o.customer_token=%s""", (order_id, token))
+            order = cur.fetchone()
+        if not order:
+            abort(404)
+        return render_template_string(ORDER_HTML, o=order)
+    finally:
+        con.close()
 
 # =====================================================
 # HEALTH CHECK
@@ -1085,7 +1293,26 @@ def webhook():
         chat_id = message["chat"]["id"]
         text = (message.get("text") or "").strip()
 
-        if is_admin(chat_id) and text.startswith("/"):
+        if is_admin(chat_id) and text in (
+            "📦 الطلبات", "🛍️ المنتجات", "➕ إضافة منتج", "💰 المحفظة", "ℹ️ تعليمات الإدارة"
+        ):
+            if text == "📦 الطلبات":
+                handle_admin(chat_id, "/orders")
+            elif text == "🛍️ المنتجات":
+                handle_admin(chat_id, "/products")
+            elif text == "💰 المحفظة":
+                handle_admin(chat_id, "/wallet")
+            elif text == "➕ إضافة منتج":
+                send(
+                    chat_id,
+                    "لإضافة منتج أرسل الأمر بهذه الصيغة:\n"
+                    "/add الاسم | القسم | السعر\n\n"
+                    "مثال:\n/add Canva Pro | اشتراكات | 1500"
+                )
+            else:
+                admin_help(chat_id)
+
+        elif is_admin(chat_id) and text.startswith("/"):
             handle_admin(chat_id, text)
 
         elif text == "/start":
@@ -1285,9 +1512,9 @@ DASHBOARD_HTML = """<!doctype html>
  {% for o in orders[:8] %}<tr><td><strong>#{{o.id}}</strong></td><td>{{o.product}}</td><td>{{o.username or 'بدون اسم'}}</td><td>{{o.total_amount if o.total_amount is not none else '—'}} {{o.currency or 'DZD'}}</td><td><span class="pill {% if o.status=='مكتمل' %}good{% elif o.status=='مرفوض' %}bad{% else %}warn{% endif %}">{{o.status}}</span></td><td><span class="pill {% if o.payment_status=='مدفوع بالكامل' %}good{% elif o.payment_status=='غير مدفوع' %}bad{% else %}warn{% endif %}">{{o.payment_status}}</span></td><td>{{o.created_at}}</td></tr>{% else %}<tr><td colspan="7" class="empty">لا توجد طلبات حتى الآن.</td></tr>{% endfor %}
  </tbody></table></div></section>
  <div class="sectionhead" id="add-product"><div><h2>إضافة منتج جديد</h2><p>أضف منتجاً إلى كتالوج المتجر</p></div></div>
- <section class="panel formpanel"><form method="post" class="formrow">""" + csrf_input() + """<input type="hidden" name="action" value="add"><input name="name" placeholder="اسم المنتج" required><select name="category">{% for c in categories %}<option value="{{c}}">{{c}}</option>{% endfor %}</select><input name="price" type="number" min="0" step=".01" placeholder="السعر بالدينار" required><button class="gold" type="submit">+ إضافة المنتج</button></form></section>
+ <section class="panel formpanel"><form method="post" class="formrow">""" + csrf_input() + """<input type="hidden" name="action" value="add"><input name="name" placeholder="اسم المنتج" required><select name="category">{% for c in categories %}<option value="{{c}}">{{c}}</option>{% endfor %}</select><input name="price" type="number" min="0" step=".01" placeholder="السعر" required><select name="currency"><option value="DZD">DZD</option><option value="USD">USD</option></select><input name="description" placeholder="وصف مختصر للمنتج"><button class="gold" type="submit">+ إضافة المنتج</button></form></section>
  <div class="sectionhead" id="products"><div><h2>إدارة المنتجات</h2><p>تعديل بيانات المنتجات أو حذفها</p></div></div>
- <section class="panel">{% for p in products %}<div class="productrow"><div class="productmeta">المنتج رقم #{{p.id}}</div><form method="post" class="editrow">""" + csrf_input() + """<input type="hidden" name="action" value="edit"><input type="hidden" name="id" value="{{p.id}}"><input name="name" value="{{p.name}}" required><select name="category">{% for c in categories %}<option value="{{c}}" {% if c==p.category %}selected{% endif %}>{{c}}</option>{% endfor %}</select><input name="price" type="number" min="0" step=".01" value="{{p.price}}" required><button type="submit">حفظ التعديل</button></form><form method="post" class="deleteform" onsubmit="return confirm('هل تريد حذف هذا المنتج؟')">""" + csrf_input() + """<input type="hidden" name="action" value="delete"><input type="hidden" name="id" value="{{p.id}}"><button class="danger" type="submit">حذف المنتج</button></form></div>{% else %}<div class="empty">لا توجد منتجات مسجلة حالياً.</div>{% endfor %}</section>
+ <section class="panel">{% for p in products %}<div class="productrow"><div class="productmeta">المنتج رقم #{{p.id}} · {{p.currency or 'DZD'}}</div><form method="post" class="editrow">""" + csrf_input() + """<input type="hidden" name="action" value="edit"><input type="hidden" name="id" value="{{p.id}}"><input name="name" value="{{p.name}}" required><select name="category">{% for c in categories %}<option value="{{c}}" {% if c==p.category %}selected{% endif %}>{{c}}</option>{% endfor %}</select><input name="price" type="number" min="0" step=".01" value="{{p.price}}" required><select name="currency"><option value="DZD" {% if p.currency=='DZD' %}selected{% endif %}>DZD</option><option value="USD" {% if p.currency=='USD' %}selected{% endif %}>USD</option></select><input name="description" value="{{p.description or ''}}" placeholder="وصف مختصر"><button type="submit">حفظ التعديل</button></form><form method="post" class="deleteform" onsubmit="return confirm('هل تريد حذف هذا المنتج؟')">""" + csrf_input() + """<input type="hidden" name="action" value="delete"><input type="hidden" name="id" value="{{p.id}}"><button class="danger" type="submit">حذف المنتج</button></form></div>{% else %}<div class="empty">لا توجد منتجات مسجلة حالياً.</div>{% endfor %}</section>
  <div class="sectionhead" id="orders"><div><h2>إدارة الطلبات والمدفوعات</h2><p>تحديث حالة الطلب وتسجيل المدفوعات وإصدار الفواتير</p></div></div>
  <section class="panel">{% for o in orders %}<div class="ordercard"><div class="orderhead"><strong>طلب #{{o.id}} — {{o.product}}</strong><span class="pill">{{o.created_at}}</span></div><div class="muted">الزبون: {{o.username or 'بدون اسم'}} · Telegram ID: {{o.user_id}}<br>حالة الطلب: {{o.status}} · حالة الدفع: {{o.payment_status}}</div>
  <form method="post" class="orderform">""" + csrf_input() + """<input type="hidden" name="action" value="status"><input type="hidden" name="id" value="{{o.id}}"><select name="status">{% for st in ['جديد','قيد المعالجة','مكتمل','مرفوض'] %}<option value="{{st}}" {% if st==o.status %}selected{% endif %}>{{st}}</option>{% endfor %}</select><button type="submit">تحديث حالة الطلب</button></form>
@@ -1316,23 +1543,25 @@ def web_admin():
                     name = request.form.get("name", "").strip()
                     category = request.form.get("category", "")
                     price = money(request.form.get("price", ""))
+                    currency = request.form.get("currency", "DZD").strip().upper()
+                    description = request.form.get("description", "").strip()[:1500]
 
-                    if not name or category not in CATEGORIES:
+                    if not name or category not in CATEGORIES or currency not in ("DZD", "USD"):
                         return "تحقق من بيانات المنتج.", 400
 
                     if action == "add":
                         cur.execute("""
-                            INSERT INTO products(name,category,price)
-                            VALUES(%s,%s,%s)
-                        """, (name, category, str(price)))
+                            INSERT INTO products(name,category,price,currency,description)
+                            VALUES(%s,%s,%s,%s,%s)
+                        """, (name, category, str(price), currency, description))
 
                     else:
                         cur.execute("""
                             UPDATE products
-                            SET name=%s,category=%s,price=%s
+                            SET name=%s,category=%s,price=%s,currency=%s,description=%s
                             WHERE id=%s
                         """, (
-                            name, category, str(price),
+                            name, category, str(price), currency, description,
                             valid_id(request.form.get("id"))
                         ))
 
@@ -1886,7 +2115,12 @@ def admin_deliveries():
                     "شكراً لثقتك في Global Digital Shop."
                 )
 
-                success = send(delivery["user_id"], message)
+                # Website customers have no Telegram chat_id. Their digital
+                # delivery is published securely on their token-protected order page.
+                if str(delivery["user_id"]).startswith("web:"):
+                    success = True
+                else:
+                    success = send(delivery["user_id"], message)
 
                 with con.cursor() as cur:
 
