@@ -2439,7 +2439,7 @@ a{color:#bd9140}
 <table>
 <tr><th>الشهر</th><th>الإيرادات</th><th>المصاريف</th><th>الصافي</th></tr>
 {% for r in monthly_rows %}
-<tr><td>{{r.month}}</td><td>{{r.revenue}}</td><td>{{r.expenses}}</td><td>{{r.profit}}</td></tr>
+<tr><td>{{r.month_label}}</td><td>{{r.revenue}}</td><td>{{r.expenses}}</td><td>{{r.profit}}</td></tr>
 {% else %}<tr><td colspan="4">لا توجد بيانات.</td></tr>{% endfor %}
 </table>
 </div>
@@ -2531,7 +2531,7 @@ def admin_finance():
                     GROUP BY 1
                 )
                 SELECT
-                    to_char(m,'YYYY-MM') month,
+                    to_char(m,'YYYY-MM') AS month_label,
                     round(sum(revenue),2) revenue,
                     round(sum(expenses),2) expenses,
                     round(sum(revenue)-sum(expenses),2) profit
