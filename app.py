@@ -1160,145 +1160,64 @@ DASHBOARD_HTML = """<!doctype html>
 <html lang="ar" dir="rtl">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>GDS Admin</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#101b31">
+<title>GDS | لوحة التحكم</title>
 <style>
-*{box-sizing:border-box}
-body{margin:0;background:#f3f5f9;font-family:Arial;color:#26334a}
-header{background:#101e36;color:white;padding:18px}
-.wrap{max-width:1150px;margin:auto;padding:18px}
-nav a{display:inline-block;color:#f0c875;margin:6px 10px;text-decoration:none}
-.card,.stat{background:white;padding:17px;border:1px solid #e5eaf1;border-radius:12px;margin:13px 0}
-.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px}
-.stat strong{display:block;color:#bd9140;font-size:23px;margin-top:8px}
-input,select,button{padding:10px;border:1px solid #dce2eb;border-radius:7px;margin:4px;max-width:100%}
-button{background:#142743;color:white;border:0;cursor:pointer}
-.gold{background:#bd9140}
-.danger{background:#a83e43}
-.row{display:flex;gap:5px;flex-wrap:wrap;align-items:center}
-.row input,.row select{flex:1;min-width:120px}
-.payment{background:#f7f8fb;padding:12px;border-radius:9px;margin-top:10px}
-a.btn{display:inline-block;background:#bd9140;color:white;padding:9px;border-radius:7px;text-decoration:none}
-@media(max-width:650px){.wrap{padding:10px}.row{display:block}.row input,.row select,.row button{width:100%}}
+:root{--navy:#101b31;--navy2:#172844;--gold:#d5a94f;--bg:#f4f6fa;--ink:#202c40;--muted:#7c8798;--line:#e8edf4;--white:#fff;--green:#16845b;--red:#c14c55;--blue:#4778c7;--shadow:0 8px 28px rgba(18,35,60,.06)}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font-family:Arial,"Segoe UI",sans-serif}a{text-decoration:none;color:inherit}.shell{min-height:100vh;display:flex}.sidebar{width:250px;background:linear-gradient(180deg,var(--navy),#0b1425);color:#fff;padding:25px 17px;flex-shrink:0}.brand{display:flex;align-items:center;gap:12px;padding:5px 8px 27px;border-bottom:1px solid #ffffff18}.brandmark{width:43px;height:43px;border-radius:13px;background:var(--gold);color:var(--navy);display:grid;place-items:center;font-weight:900;font-size:19px}.brand strong{display:block;letter-spacing:1px;font-size:17px}.brand small{display:block;color:#aeb9c9;font-size:9px;letter-spacing:1.4px;margin-top:4px}.navtitle{font-size:10px;color:#77859a;margin:25px 12px 9px;letter-spacing:1px}.nav a{display:flex;align-items:center;gap:11px;color:#c4ccda;padding:12px 13px;margin:4px 0;border-radius:10px;font-size:13px;transition:.2s}.nav a:hover,.nav a.active{background:#ffffff12;color:#fff}.nav a.active{border-right:3px solid var(--gold)}.nav .ico{width:20px;text-align:center;color:var(--gold);font-size:16px}.sidefoot{margin-top:35px;padding:14px;border:1px solid #ffffff18;border-radius:12px;color:#aeb9c9;font-size:11px;line-height:1.8}.main{flex:1;min-width:0;padding:27px 30px 50px}.topbar{display:flex;align-items:center;justify-content:space-between;gap:15px;margin-bottom:25px}.eyebrow{color:var(--gold);font-weight:bold;font-size:10px;letter-spacing:1.5px}.topbar h1{margin:5px 0;font-size:25px}.subtitle{color:var(--muted);font-size:12px}.top-actions{display:flex;align-items:center;gap:10px}.today{background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px 13px;color:var(--muted);font-size:11px}.logout{background:#fff;border:1px solid var(--line);padding:10px 14px;border-radius:9px;font-size:12px;color:var(--red)}.sectionhead{display:flex;align-items:end;justify-content:space-between;margin:23px 0 13px}.sectionhead h2{font-size:16px;margin:0}.sectionhead p{font-size:11px;color:var(--muted);margin:5px 0 0}.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}.stat{background:#fff;border:1px solid var(--line);border-radius:15px;padding:18px;box-shadow:var(--shadow);min-width:0}.stathead{display:flex;align-items:center;justify-content:space-between;color:var(--muted);font-size:11px}.staticon{width:35px;height:35px;border-radius:11px;display:grid;place-items:center;background:#f5f0e5;color:#9c762c;font-size:17px}.stat strong{display:block;font-size:25px;margin:13px 0 5px;overflow-wrap:anywhere}.stat small{color:var(--muted);font-size:10px}.stat small b{color:var(--green)}.grid2{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(270px,1fr);gap:15px}.panel{background:#fff;border:1px solid var(--line);border-radius:15px;padding:19px;box-shadow:var(--shadow);min-width:0}.panel h3{font-size:14px;margin:0 0 4px}.panel .hint{font-size:10px;color:var(--muted);margin-bottom:18px}.chart{height:190px;display:flex;align-items:end;gap:12px;padding:10px 4px 0;border-bottom:1px solid var(--line)}.barcol{flex:1;height:100%;display:flex;flex-direction:column;justify-content:end;align-items:center;gap:8px;min-width:0}.barvalue{font-size:9px;color:var(--muted);white-space:nowrap}.bar{width:min(34px,75%);min-height:3px;border-radius:7px 7px 2px 2px;background:linear-gradient(180deg,#e5c578,var(--gold))}.barlabel{font-size:10px;color:var(--muted)}.quicklinks{display:grid;grid-template-columns:1fr 1fr;gap:9px}.quicklinks a{border:1px solid var(--line);border-radius:10px;padding:13px 11px;font-size:11px;display:flex;align-items:center;gap:9px}.quicklinks a:hover{border-color:var(--gold);background:#fffcf5}.quicklinks span{font-size:17px;color:#b38a39}.tablewrap{overflow-x:auto}table{width:100%;border-collapse:collapse;min-width:520px}th,td{text-align:right;padding:12px 9px;border-bottom:1px solid var(--line);font-size:11px;white-space:nowrap}th{color:var(--muted);font-weight:normal;background:#fafbfd}td strong{font-size:11px}.pill{display:inline-block;padding:5px 8px;border-radius:20px;background:#f2f4f8;color:#5f6d80;font-size:10px}.pill.good{background:#e8f6ef;color:var(--green)}.pill.warn{background:#fff5df;color:#a47620}.pill.bad{background:#fff0f0;color:var(--red)}.formpanel{margin-top:15px}.formrow{display:flex;gap:8px;flex-wrap:wrap}.formrow input,.formrow select,.editrow input,.editrow select,.orderform input,.orderform select{border:1px solid #dfe5ed;background:#fff;border-radius:8px;padding:10px;font-size:11px;min-width:120px;flex:1;max-width:100%}button{border:0;border-radius:8px;padding:10px 14px;background:var(--navy2);color:white;font-weight:bold;font-size:11px;cursor:pointer}button.gold{background:var(--gold);color:#17243a}button.danger{background:#fff0f0;color:var(--red)}.productrow{padding:13px 0;border-bottom:1px solid var(--line)}.productrow:last-child{border:0}.productmeta{font-size:10px;color:var(--muted);margin-bottom:7px}.editrow{display:flex;gap:7px;flex-wrap:wrap}.deleteform{margin-top:7px}.ordercard{padding:13px 0;border-bottom:1px solid var(--line)}.ordercard:last-child{border:0}.orderhead{display:flex;justify-content:space-between;gap:10px}.orderhead strong{font-size:12px}.muted{font-size:10px;color:var(--muted);line-height:1.8}.orderform{display:flex;gap:7px;flex-wrap:wrap;margin-top:9px}.paymentbox{background:#f8f9fc;border-radius:10px;padding:11px;margin-top:10px}.paymentbox p{font-size:10px;color:var(--muted);margin:0 0 8px}.paymentbox form{display:flex;gap:7px;flex-wrap:wrap}.paymentbox input,.paymentbox select{border:1px solid #dfe5ed;background:#fff;border-radius:8px;padding:9px;font-size:10px;min-width:100px;flex:1}.linksrow{display:flex;gap:8px;margin-top:9px}.linksrow a{font-size:10px;color:#9a742b}.empty{padding:18px;color:var(--muted);font-size:11px;text-align:center}.footer{text-align:center;color:#a2aab7;font-size:10px;padding:28px 0 0}
+@media(max-width:1050px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.main{padding:22px}.sidebar{width:220px}}
+@media(max-width:760px){.shell{display:block}.sidebar{width:100%;padding:13px 14px}.brand{padding:0 5px 12px;border:0}.brandmark{width:37px;height:37px}.navtitle,.sidefoot{display:none}.nav{display:flex;overflow-x:auto;gap:5px;padding-top:9px}.nav a{white-space:nowrap;margin:0;padding:9px 11px;font-size:11px}.nav a.active{border-right:0;border-bottom:2px solid var(--gold)}.main{padding:18px 13px 35px}.topbar{align-items:flex-start}.topbar h1{font-size:20px}.today{display:none}.grid2{grid-template-columns:1fr}.stats{gap:9px}.stat{padding:13px}.stat strong{font-size:21px}.stathead{font-size:10px}.staticon{width:30px;height:30px}.panel{padding:14px}.sectionhead{margin-top:20px}}
+@media(max-width:390px){.stats{grid-template-columns:1fr 1fr}.stat strong{font-size:18px}.top-actions{gap:5px}.logout{padding:9px;font-size:10px}}
 </style>
 </head>
 <body>
-<header>
-<div class="wrap">
-<b>GLOBAL DIGITAL SHOP — لوحة الإدارة</b>
-<nav>
-<a href="/admin">الرئيسية</a>
-<a href="/admin/customers">الزبائن</a>
-<a href="/admin/finance">المالية</a>
-<a href="/admin/expenses">المصاريف</a>
-<a href="/admin/deliveries">التسليم</a>
-<a href="/admin/subscriptions">الاشتراكات</a>
-<form method="post" action="/admin/logout" style="display:inline">
-""" + csrf_input() + """
-<button type="submit" class="danger">خروج</button>
-</form>
-</nav>
-</div>
-</header>
-
-<main class="wrap">
-<div class="stats">
-<div class="stat">المنتجات<strong>{{pc}}</strong></div>
-<div class="stat">الطلبات<strong>{{oc}}</strong></div>
-<div class="stat">الطلبات المدفوعة<strong>{{paid_count}}</strong></div>
-<div class="stat">المبالغ المستلمة<strong>{{collected}} DZD</strong></div>
-</div>
-
-<div class="card">
-<h3>إضافة منتج</h3>
-<form method="post" class="row">
-""" + csrf_input() + """
-<input type="hidden" name="action" value="add">
-<input name="name" placeholder="اسم المنتج" required>
-<select name="category">
-{% for c in categories %}<option>{{c}}</option>{% endfor %}
-</select>
-<input name="price" type="number" min="0" step=".01" placeholder="السعر" required>
-<button class="gold">إضافة</button>
-</form>
-</div>
-
-<div class="card">
-<h3>المنتجات</h3>
-{% for p in products %}
-<div class="card">
-<small>#{{p.id}}</small>
-<form method="post" class="row">
-""" + csrf_input() + """
-<input type="hidden" name="action" value="edit">
-<input type="hidden" name="id" value="{{p.id}}">
-<input name="name" value="{{p.name}}" required>
-<select name="category">
-{% for c in categories %}
-<option value="{{c}}" {% if c==p.category %}selected{% endif %}>{{c}}</option>
-{% endfor %}
-</select>
-<input name="price" type="number" min="0" step=".01" value="{{p.price}}" required>
-<button>حفظ</button>
-</form>
-<form method="post" onsubmit="return confirm('حذف المنتج؟')">
-""" + csrf_input() + """
-<input type="hidden" name="action" value="delete">
-<input type="hidden" name="id" value="{{p.id}}">
-<button class="danger">حذف</button>
-</form>
-</div>
-{% else %}<p>لا توجد منتجات.</p>{% endfor %}
-</div>
-
-<div class="card">
-<h3>الطلبات والمدفوعات</h3>
-{% for o in orders %}
-<div class="card">
-<b>#{{o.id}} — {{o.product}}</b>
-<p>الزبون: {{o.username or 'بدون اسم'}} | Telegram: {{o.user_id}}</p>
-<p>حالة الطلب: {{o.status}} | الدفع: {{o.payment_status}}</p>
-
-<form method="post" class="row">
-""" + csrf_input() + """
-<input type="hidden" name="action" value="status">
-<input type="hidden" name="id" value="{{o.id}}">
-<select name="status">
-{% for s in ['جديد','قيد المعالجة','مكتمل','مرفوض'] %}
-<option {% if s==o.status %}selected{% endif %}>{{s}}</option>
-{% endfor %}
-</select>
-<button>تحديث الحالة</button>
-</form>
-
-<div class="payment">
-<p>الإجمالي: {{o.total_amount if o.total_amount is not none else 'غير محدد'}} DZD | المدفوع: {{o.amount_paid or 0}} DZD</p>
-<form method="post">
-""" + csrf_input() + """
-<input type="hidden" name="action" value="payment">
-<input type="hidden" name="id" value="{{o.id}}">
-<label>الإجمالي</label>
-<input name="total_amount" type="number" min="0" step=".01" value="{{o.total_amount if o.total_amount is not none else ''}}" required>
-<label>المدفوع</label>
-<input name="amount_paid" type="number" min="0" step=".01" value="{{o.amount_paid or 0}}" required>
-<select name="payment_method" required>
-<option value="">طريقة الدفع</option>
-{% for m in methods %}
-<option value="{{m}}" {% if o.payment_method==m %}selected{% endif %}>{{m}}</option>
-{% endfor %}
-</select>
-<input name="payment_reference" placeholder="مرجع الدفع" value="{{o.payment_reference or ''}}">
-<button class="gold">حفظ الدفع</button>
-</form>
-<a class="btn" href="/admin/invoices/{{o.id}}" target="_blank">الفاتورة</a>
-<a class="btn" href="/admin/deliveries">التسليم</a>
-</div>
-</div>
-{% else %}<p>لا توجد طلبات.</p>{% endfor %}
-</div>
-</main>
-</body>
-</html>
+<div class="shell">
+<aside class="sidebar">
+ <div class="brand"><div class="brandmark">G</div><div><strong>GLOBAL DIGITAL</strong><small>SHOP · MANAGEMENT</small></div></div>
+ <div class="navtitle">القائمة الرئيسية</div>
+ <nav class="nav">
+  <a class="active" href="/admin"><span class="ico">⌂</span>لوحة التحكم</a>
+  <a href="/admin/customers"><span class="ico">♙</span>الزبائن</a>
+  <a href="/admin/finance"><span class="ico">◈</span>المالية</a>
+  <a href="/admin/expenses"><span class="ico">↗</span>المصاريف</a>
+  <a href="/admin/deliveries"><span class="ico">⇢</span>التسليم</a>
+  <a href="/admin/subscriptions"><span class="ico">◷</span>الاشتراكات</a>
+ </nav>
+ <div class="sidefoot">GDS ADMIN CENTER<br>إدارة المتجر والعمليات المالية والطلبات من مكان واحد.</div>
+</aside>
+<main class="main">
+ <header class="topbar"><div><div class="eyebrow">GLOBAL DIGITAL SHOP / OVERVIEW</div><h1>لوحة التحكم</h1><div class="subtitle">مرحباً بك في مركز إدارة المتجر</div></div><div class="top-actions"><div class="today">نظرة عامة على أداء المتجر</div><form method="post" action="/admin/logout">""" + csrf_input() + """<button class="logout" type="submit">تسجيل الخروج ↗</button></form></div></header>
+ <div class="stats">
+  <div class="stat"><div class="stathead">إجمالي المنتجات <span class="staticon">▣</span></div><strong>{{pc}}</strong><small>المنتجات المسجلة في المتجر</small></div>
+  <div class="stat"><div class="stathead">إجمالي الطلبات <span class="staticon">▤</span></div><strong>{{oc}}</strong><small>كل الطلبات المسجلة</small></div>
+  <div class="stat"><div class="stathead">الطلبات المدفوعة <span class="staticon">✓</span></div><strong>{{paid_count}}</strong><small>مدفوعة بالكامل</small></div>
+  <div class="stat"><div class="stathead">إجمالي المبالغ المستلمة <span class="staticon">دج</span></div><strong>{{collected}} <small>DZD</small></strong><small>حسب سجلات مدفوعات الطلبات</small></div>
+ </div>
+ <div class="sectionhead"><div><h2>ملخص النشاط</h2><p>متابعة الإيرادات الشهرية وحالة الطلبات</p></div></div>
+ <div class="grid2">
+  <section class="panel"><h3>الإيرادات خلال آخر 6 أشهر</h3><div class="hint">المبالغ المسجلة في سجل معاملات الدفع · DZD</div>
+   <div class="chart">{% for m in monthly_chart %}<div class="barcol"><div class="barvalue">{{m.amount}}</div><div class="bar" style="height:{{m.height}}%"></div><div class="barlabel">{{m.label}}</div></div>{% else %}<div class="empty">لا توجد بيانات شهرية بعد.</div>{% endfor %}</div>
+  </section>
+  <section class="panel"><h3>الوصول السريع</h3><div class="hint">انتقل مباشرة إلى أقسام الإدارة</div><div class="quicklinks">
+   <a href="/admin/customers"><span>♙</span>إدارة الزبائن</a><a href="/admin/finance"><span>◈</span>التقارير المالية</a><a href="/admin/expenses"><span>↗</span>إدارة المصاريف</a><a href="/admin/deliveries"><span>⇢</span>عمليات التسليم</a><a href="/admin/subscriptions"><span>◷</span>الاشتراكات</a><a href="#products"><span>▣</span>إدارة المنتجات</a>
+  </div></section>
+ </div>
+ <div class="sectionhead"><div><h2>أحدث الطلبات</h2><p>آخر الطلبات المسجلة في المتجر</p></div><a href="/admin/finance" class="subtitle">عرض التقارير المالية ←</a></div>
+ <section class="panel"><div class="tablewrap"><table><thead><tr><th>رقم الطلب</th><th>المنتج</th><th>الزبون</th><th>الإجمالي</th><th>حالة الطلب</th><th>حالة الدفع</th><th>التاريخ</th></tr></thead><tbody>
+ {% for o in orders[:8] %}<tr><td><strong>#{{o.id}}</strong></td><td>{{o.product}}</td><td>{{o.username or 'بدون اسم'}}</td><td>{{o.total_amount if o.total_amount is not none else '—'}} DZD</td><td><span class="pill {% if o.status=='مكتمل' %}good{% elif o.status=='مرفوض' %}bad{% else %}warn{% endif %}">{{o.status}}</span></td><td><span class="pill {% if o.payment_status=='مدفوع بالكامل' %}good{% elif o.payment_status=='غير مدفوع' %}bad{% else %}warn{% endif %}">{{o.payment_status}}</span></td><td>{{o.created_at}}</td></tr>{% else %}<tr><td colspan="7" class="empty">لا توجد طلبات حتى الآن.</td></tr>{% endfor %}
+ </tbody></table></div></section>
+ <div class="sectionhead" id="add-product"><div><h2>إضافة منتج جديد</h2><p>أضف منتجاً إلى كتالوج المتجر</p></div></div>
+ <section class="panel formpanel"><form method="post" class="formrow">""" + csrf_input() + """<input type="hidden" name="action" value="add"><input name="name" placeholder="اسم المنتج" required><select name="category">{% for c in categories %}<option value="{{c}}">{{c}}</option>{% endfor %}</select><input name="price" type="number" min="0" step=".01" placeholder="السعر بالدينار" required><button class="gold" type="submit">+ إضافة المنتج</button></form></section>
+ <div class="sectionhead" id="products"><div><h2>إدارة المنتجات</h2><p>تعديل بيانات المنتجات أو حذفها</p></div></div>
+ <section class="panel">{% for p in products %}<div class="productrow"><div class="productmeta">المنتج رقم #{{p.id}}</div><form method="post" class="editrow">""" + csrf_input() + """<input type="hidden" name="action" value="edit"><input type="hidden" name="id" value="{{p.id}}"><input name="name" value="{{p.name}}" required><select name="category">{% for c in categories %}<option value="{{c}}" {% if c==p.category %}selected{% endif %}>{{c}}</option>{% endfor %}</select><input name="price" type="number" min="0" step=".01" value="{{p.price}}" required><button type="submit">حفظ التعديل</button></form><form method="post" class="deleteform" onsubmit="return confirm('هل تريد حذف هذا المنتج؟')">""" + csrf_input() + """<input type="hidden" name="action" value="delete"><input type="hidden" name="id" value="{{p.id}}"><button class="danger" type="submit">حذف المنتج</button></form></div>{% else %}<div class="empty">لا توجد منتجات مسجلة حالياً.</div>{% endfor %}</section>
+ <div class="sectionhead" id="orders"><div><h2>إدارة الطلبات والمدفوعات</h2><p>تحديث حالة الطلب وتسجيل المدفوعات وإصدار الفواتير</p></div></div>
+ <section class="panel">{% for o in orders %}<div class="ordercard"><div class="orderhead"><strong>طلب #{{o.id}} — {{o.product}}</strong><span class="pill">{{o.created_at}}</span></div><div class="muted">الزبون: {{o.username or 'بدون اسم'}} · Telegram ID: {{o.user_id}}<br>حالة الطلب: {{o.status}} · حالة الدفع: {{o.payment_status}}</div>
+ <form method="post" class="orderform">""" + csrf_input() + """<input type="hidden" name="action" value="status"><input type="hidden" name="id" value="{{o.id}}"><select name="status">{% for st in ['جديد','قيد المعالجة','مكتمل','مرفوض'] %}<option value="{{st}}" {% if st==o.status %}selected{% endif %}>{{st}}</option>{% endfor %}</select><button type="submit">تحديث حالة الطلب</button></form>
+ <div class="paymentbox"><p>الإجمالي: {{o.total_amount if o.total_amount is not none else 'غير محدد'}} DZD · المدفوع: {{o.amount_paid or 0}} DZD</p><form method="post">""" + csrf_input() + """<input type="hidden" name="action" value="payment"><input type="hidden" name="id" value="{{o.id}}"><input name="total_amount" type="number" min="0" step=".01" placeholder="الإجمالي" value="{{o.total_amount if o.total_amount is not none else ''}}" required><input name="amount_paid" type="number" min="0" step=".01" placeholder="المدفوع" value="{{o.amount_paid or 0}}" required><select name="payment_method" required><option value="">طريقة الدفع</option>{% for m in methods %}<option value="{{m}}" {% if o.payment_method==m %}selected{% endif %}>{{m}}</option>{% endfor %}</select><input name="payment_reference" placeholder="مرجع الدفع" value="{{o.payment_reference or ''}}"><button class="gold" type="submit">حفظ الدفع</button></form><div class="linksrow"><a href="/admin/invoices/{{o.id}}" target="_blank">فتح الفاتورة ↗</a><a href="/admin/deliveries">إدارة التسليم ↗</a></div></div></div>{% else %}<div class="empty">لا توجد طلبات حالياً.</div>{% endfor %}</section>
+ <div class="footer">GLOBAL DIGITAL SHOP · ADMIN CENTER</div>
+</main></div>
+</body></html>
 """
 
 
@@ -1454,6 +1373,33 @@ def web_admin():
             """)
             collected = cur.fetchone()["n"]
 
+            # Dashboard chart: payment transactions grouped by month.
+            # Uses the existing transaction table; no schema changes.
+            cur.execute("""
+                SELECT
+                    to_char(gs.month_start, 'MM/YYYY') AS label,
+                    COALESCE(SUM(pt.amount), 0) AS amount,
+                    date_trunc('month', gs.month_start) AS month_start
+                FROM generate_series(
+                    date_trunc('month', CURRENT_DATE) - INTERVAL '5 months',
+                    date_trunc('month', CURRENT_DATE),
+                    INTERVAL '1 month'
+                ) AS gs(month_start)
+                LEFT JOIN payment_transactions pt
+                    ON date_trunc('month', pt.created_at) = gs.month_start
+                GROUP BY gs.month_start
+                ORDER BY gs.month_start
+            """)
+            monthly_chart = cur.fetchall()
+            max_monthly = max(
+                [float(row["amount"] or 0) for row in monthly_chart] or [0]
+            )
+            for row in monthly_chart:
+                amount_value = float(row["amount"] or 0)
+                row["height"] = max(
+                    4, int((amount_value / max_monthly) * 100)
+                ) if max_monthly > 0 else 4
+
         return render_template_string(
             DASHBOARD_HTML,
             products=products,
@@ -1463,7 +1409,8 @@ def web_admin():
             pc=pc,
             oc=oc,
             paid_count=paid_count,
-            collected=collected
+            collected=collected,
+            monthly_chart=monthly_chart
         )
 
     except ValueError as e:
