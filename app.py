@@ -1193,20 +1193,25 @@ def handle_admin(chat_id, message):
                         UPDATE orders
                         SET status = %s
                         WHERE id = %s
+                          AND status NOT IN ('مكتمل','مرفوض')
+                          AND (%s <> 'قيد المعالجة' OR status <> 'قيد المعالجة')
                         RETURNING user_id
-                    """, (status, order_id))
+                    """, (status, order_id, status))
 
                     row = cur.fetchone()
                     con.commit()
 
                     if row:
-                        send(
-                            row["user_id"],
-                            f"تم تحديث طلبك رقم {order_id}: {status}"
-                        )
-                        send(chat_id, f"✅ تم تحديث الطلب إلى: {status}")
+                        # Website orders use internal web IDs, not Telegram chat IDs.
+                        customer_id = str(row["user_id"] or "")
+                        if customer_id and not customer_id.startswith(("web:", "webaccount:")):
+                            send(
+                                customer_id,
+                                f"تم تحديث طلبك رقم {order_id}: {status}"
+                            )
+                        send(chat_id, f"✅ تم تحديث الطلب #{order_id} إلى: {status}")
                     else:
-                        send(chat_id, "رقم الطلب غير موجود.")
+                        send(chat_id, "الطلب غير موجود أو أن حالته نهائية ولا يمكن تغييرها بهذا الأمر.")
 
                 except ValueError:
                     send(chat_id, "رقم الطلب غير صحيح.")
@@ -1250,10 +1255,10 @@ STOREFRONT_HTML = """<!doctype html>
 :root{--gds-ink:#17243a;--gds-navy:#101b31;--gds-gold:#d9b35f;--gds-muted:#718096;--gds-line:#e7edf4;--gds-bg:#f5f7fb;--gds-shadow:0 12px 34px rgba(16,27,49,.07)}
 html{scroll-behavior:smooth}body{font-family:Arial,"Segoe UI",sans-serif!important}a{transition:color .18s,border-color .18s,background .18s}input,select,textarea{font:inherit;max-width:100%;outline:none;transition:border-color .18s,box-shadow .18s}input:focus,select:focus,textarea:focus{border-color:#c8a65b!important;box-shadow:0 0 0 3px #d9b35f22}button{cursor:pointer;transition:transform .18s,filter .18s,box-shadow .18s}button:hover{filter:brightness(1.04);transform:translateY(-1px)}table tr:hover td{background:#fbfcfe}th{font-weight:700!important}</style></head>
 <body>
-<header class="top"><div class="nav"><div class="brand"><div class="brandmark">G</div><div>GLOBAL DIGITAL <span>SHOP</span></div></div><nav class="navlinks"><a href="#products">تصفح المنتجات</a><a href="#why-gds">لماذا GDS؟</a><a href="/cart">🛒 السلة ({{cart_count}})</a>{% if customer_name %}<a href="/account">حسابي · {{customer_name}}</a><a href="/logout">خروج</a>{% else %}<a href="/login">دخول</a><a href="/register">إنشاء حساب</a>{% endif %}<a class="wallet-link" href="/wallet/deposit">💳 شحن المحفظة</a></nav></div>
+<header class="top"><div class="nav"><div class="brand"><div class="brandmark">G</div><div>GLOBAL DIGITAL <span>SHOP</span></div></div><nav class="navlinks"><a href="#products">تصفح المنتجات</a><a href="#why-gds">لماذا GDS؟</a><a href="/cart">🛒 السلة ({{cart_count}})</a>{% if customer_name %}<a href="/account">حسابي · {{customer_name}}</a><form method="post" action="/logout" style="display:inline">""" + csrf_input() + """<button type="submit" style="border:0;background:transparent;color:#e5ebf4;padding:10px 13px;border-radius:10px">خروج</button></form>{% else %}<a href="/login">دخول</a><a href="/register">إنشاء حساب</a>{% endif %}<a class="wallet-link" href="/wallet/deposit">💳 شحن المحفظة</a></nav></div>
 <div class="hero"><small>YOUR DIGITAL WORLD · GDS</small><h1>حلولك الرقمية، أصبحت أقرب.</h1><p>اكتشف اشتراكات وخدمات ومنتجات رقمية مختارة بعناية. تصفّح بسهولة، أنشئ طلبك، وتابع حالة الشراء من مكان واحد.</p><div class="hero-note"><span>✦ منتجات وخدمات رقمية</span><span>⌁ متابعة الطلبات</span><span>✓ مراجعة آمنة للمدفوعات</span></div></div></header>
 <main class="wrap"><div class="catalog-head" id="products"><div><h2>اكتشف المنتجات</h2><p>اختر القسم المناسب وتعرّف على المنتجات المتاحة.</p></div><span class="count">{{products|length}} منتج متاح</span></div>
-<div class="filters"><a class="{% if not selected %}on{% endif %}" href="/">الكل</a>{% for c in categories %}<a class="{% if selected==c %}on{% endif %}" href="/?category={{ c|urlencode }}">{{c}}</a>{% endfor %}</div>
+<div class="filters"><a class="{% if not selected %}on{% endif %}" href="/">الكل</a>{% for c in categories %}<a class="{% if selected==c %}on{% endif %}" href="/category/{{ c|urlencode }}">{{c}}</a>{% endfor %}</div>
 <section class="grid">{% for p in products %}<article class="card">{% if p.image_url and p.image_url.startswith('https://') %}<img src="{{p.image_url}}" alt="{{p.name}}" loading="lazy" style="width:100%;height:155px;object-fit:cover;border-radius:12px;margin-bottom:13px;background:#eef1f5">{% else %}<div style="height:95px;border-radius:12px;background:linear-gradient(135deg,#14243d,#345276);display:grid;place-items:center;color:#e6c77f;font-size:34px;margin-bottom:13px">✦</div>{% endif %}<span class="tag">{{p.category}}</span><h3>{{p.name}}</h3><div class="desc">{{p.description or 'منتج رقمي متاح للطلب من متجر GDS.'}}</div><div class="price">{{p.price}} <small>{{p.currency or 'DZD'}}</small></div><a class="btn" href="/product/{{p.id}}">عرض التفاصيل والطلب <span>←</span></a></article>{% else %}<div class="empty">لا توجد منتجات منشورة حالياً.<br>نعمل على إضافة المنتجات قريباً.</div>{% endfor %}</section>
 <section class="trust" id="why-gds"><div><i>⌕</i><span><b>تجربة بسيطة</b><small>تصفح واضح وخطوات طلب سهلة.</small></span></div><div><i>✓</i><span><b>مراجعة آمنة للدفع</b><small>لا يتم اعتماد الدفع قبل التحقق الفعلي.</small></span></div><div><i>↗</i><span><b>متابعة الطلب</b><small>تابع حالة طلبك وتسليمك بسهولة.</small></span></div></section>
 </main><footer>© {{year}} Global Digital Shop · GDS<br>متجرك للخدمات والمنتجات الرقمية</footer></body></html>"""
@@ -1285,6 +1290,48 @@ def storefront():
         return render_template_string(STOREFRONT_HTML, products=products, categories=categories, selected=category, year=datetime.now().year, cart_count=sum(int(v) for v in session.get("gds_cart", {}).values()), customer_name=session.get("customer_name"))
     finally:
         con.close()
+
+
+@app.route("/category/<path:category>")
+def storefront_category(category):
+    """Dedicated category landing page; category names remain database-driven."""
+    category = (category or "").strip()
+    if not category or len(category) > 120:
+        abort(404)
+
+    con = db()
+    try:
+        with con.cursor() as cur:
+            cur.execute(
+                "SELECT DISTINCT category FROM products WHERE active=TRUE ORDER BY category"
+            )
+            categories = [row["category"] for row in cur.fetchall()]
+            if category not in categories:
+                abort(404)
+
+            cur.execute("""
+                SELECT id,name,category,price,currency,description,image_url
+                FROM products
+                WHERE active=TRUE AND category=%s
+                ORDER BY id DESC
+            """, (category,))
+            products = cur.fetchall()
+
+        return render_template_string(
+            STOREFRONT_HTML,
+            products=products,
+            categories=categories,
+            selected=category,
+            year=datetime.now().year,
+            cart_count=sum(
+                int(v) for v in session.get("gds_cart", {}).values()
+                if str(v).isdigit()
+            ),
+            customer_name=session.get("customer_name")
+        )
+    finally:
+        con.close()
+
 
 @app.route("/product/<int:product_id>", methods=["GET", "POST"])
 def public_product(product_id):
@@ -2274,9 +2321,14 @@ def web_admin():
 
                 elif action == "accept_order":
                     order_id = valid_id(request.form.get("id"))
-                    cur.execute("""UPDATE orders SET status='قيد المعالجة' WHERE id=%s AND status NOT IN ('مكتمل','مرفوض') RETURNING id""", (order_id,))
-                    if not cur.fetchone():
-                        return "الطلب غير موجود أو تمت معالجته/رفضه مسبقاً.", 409
+                    cur.execute("""
+                        UPDATE orders SET status='قيد المعالجة'
+                        WHERE id=%s AND status NOT IN ('مكتمل','مرفوض','قيد المعالجة')
+                        RETURNING id,user_id
+                    """, (order_id,))
+                    accepted_order = cur.fetchone()
+                    if not accepted_order:
+                        return "الطلب غير موجود أو تمت معالجته مسبقاً.", 409
 
                 elif action == "status":
 
@@ -2392,6 +2444,10 @@ def web_admin():
                     return "الإجراء غير معروف.", 400
 
                 con.commit()
+                if action == "accept_order" and accepted_order:
+                    customer_id = str(accepted_order.get("user_id") or "")
+                    if customer_id and not customer_id.startswith(("web:", "webaccount:")):
+                        send(customer_id, f"تم قبول طلبك رقم {order_id}. طلبك الآن قيد المعالجة.")
                 return redirect("/admin")
 
             cur.execute("SELECT * FROM products ORDER BY id DESC")
