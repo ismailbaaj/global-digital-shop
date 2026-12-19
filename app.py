@@ -83,6 +83,8 @@ DATABASE_URL = os.getenv("DATABASE_URL", "")
 CRON_SECRET = os.getenv("CRON_SECRET", "")
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
 
+GDS_CATALOG_SEED = [('GDS-AI-001', 'الذكاء الاصطناعي', 'ChatGPT Plus', 'اشتراك'), ('GDS-AI-002', 'الذكاء الاصطناعي', 'ChatGPT Business', 'اشتراك أعمال'), ('GDS-AI-003', 'الذكاء الاصطناعي', 'Claude Pro', 'اشتراك'), ('GDS-AI-004', 'الذكاء الاصطناعي', 'Google AI Pro', 'اشتراك'), ('GDS-AI-005', 'الذكاء الاصطناعي', 'Microsoft Copilot', 'اشتراك/خدمة'), ('GDS-AI-006', 'الذكاء الاصطناعي', 'Perplexity Pro', 'اشتراك'), ('GDS-AI-007', 'الذكاء الاصطناعي', 'Midjourney', 'اشتراك'), ('GDS-AI-008', 'الذكاء الاصطناعي', 'Runway AI', 'اشتراك/رصيد'), ('GDS-AI-009', 'الذكاء الاصطناعي', 'ElevenLabs', 'اشتراك/رصيد'), ('GDS-AI-010', 'الذكاء الاصطناعي', 'Leonardo AI', 'اشتراك/رصيد'), ('GDS-AI-011', 'الذكاء الاصطناعي', 'Gamma', 'اشتراك'), ('GDS-AI-012', 'الذكاء الاصطناعي', 'AI API Credits', 'رصيد استخدام'), ('GDS-AI-013', 'الذكاء الاصطناعي', 'تحويل النص إلى صوت', 'خدمة رقمية'), ('GDS-AI-014', 'الذكاء الاصطناعي', 'توليد الصور بالذكاء الاصطناعي', 'خدمة رقمية'), ('GDS-DES-015', 'التصميم والمونتاج', 'Canva Pro', 'اشتراك'), ('GDS-DES-016', 'التصميم والمونتاج', 'Adobe Creative Cloud', 'اشتراك'), ('GDS-DES-017', 'التصميم والمونتاج', 'Adobe Photoshop', 'اشتراك/ترخيص'), ('GDS-DES-018', 'التصميم والمونتاج', 'Adobe Illustrator', 'اشتراك/ترخيص'), ('GDS-DES-019', 'التصميم والمونتاج', 'Adobe Premiere Pro', 'اشتراك/ترخيص'), ('GDS-DES-020', 'التصميم والمونتاج', 'CapCut Pro', 'اشتراك'), ('GDS-DES-021', 'التصميم والمونتاج', 'Filmora', 'ترخيص'), ('GDS-DES-022', 'التصميم والمونتاج', 'Envato Elements', 'اشتراك'), ('GDS-DES-023', 'التصميم والمونتاج', 'Freepik Premium', 'اشتراك'), ('GDS-DES-024', 'التصميم والمونتاج', 'Motion Array', 'اشتراك'), ('GDS-DES-025', 'التصميم والمونتاج', 'Shutterstock', 'رصيد/ترخيص'), ('GDS-DES-026', 'التصميم والمونتاج', 'قوالب Canva أصلية', 'منتج رقمي'), ('GDS-DES-027', 'التصميم والمونتاج', 'قوالب مونتاج أصلية', 'منتج رقمي'), ('GDS-DES-028', 'التصميم والمونتاج', 'ملفات تصميم جاهزة', 'منتج رقمي'), ('GDS-WEB-029', 'المواقع والاستضافة', 'استضافة مواقع', 'خدمة/اشتراك'), ('GDS-WEB-030', 'المواقع والاستضافة', 'تسجيل النطاقات', 'خدمة'), ('GDS-WEB-031', 'المواقع والاستضافة', 'SSL Certificate', 'ترخيص/خدمة'), ('GDS-WEB-032', 'المواقع والاستضافة', 'VPS Hosting', 'اشتراك'), ('GDS-WEB-033', 'المواقع والاستضافة', 'Cloud Hosting', 'اشتراك'), ('GDS-WEB-034', 'المواقع والاستضافة', 'WordPress Hosting', 'اشتراك'), ('GDS-WEB-035', 'المواقع والاستضافة', 'قوالب WordPress', 'ترخيص'), ('GDS-WEB-036', 'المواقع والاستضافة', 'إضافات WordPress', 'ترخيص'), ('GDS-WEB-037', 'المواقع والاستضافة', 'إنشاء موقع إلكتروني', 'خدمة'), ('GDS-WEB-038', 'المواقع والاستضافة', 'تصميم متجر إلكتروني', 'خدمة'), ('GDS-WEB-039', 'المواقع والاستضافة', 'إعداد البريد الاحترافي', 'خدمة'), ('GDS-WEB-040', 'المواقع والاستضافة', 'صيانة المواقع', 'خدمة'), ('GDS-MAR-041', 'التسويق الإلكتروني', 'إعداد حملات إعلانية', 'خدمة'), ('GDS-MAR-042', 'التسويق الإلكتروني', 'تصميم إعلانات', 'خدمة'), ('GDS-MAR-043', 'التسويق الإلكتروني', 'إدارة صفحات التواصل', 'خدمة'), ('GDS-MAR-044', 'التسويق الإلكتروني', 'تصميم منشورات', 'خدمة'), ('GDS-MAR-045', 'التسويق الإلكتروني', 'كتابة محتوى تسويقي', 'خدمة'), ('GDS-MAR-046', 'التسويق الإلكتروني', 'SEO Optimization', 'خدمة'), ('GDS-MAR-047', 'التسويق الإلكتروني', 'Email Marketing', 'خدمة'), ('GDS-MAR-048', 'التسويق الإلكتروني', 'أدوات تحليل المواقع', 'اشتراك/خدمة'), ('GDS-MAR-049', 'التسويق الإلكتروني', 'قوالب إعلانات أصلية', 'منتج رقمي'), ('GDS-MAR-050', 'التسويق الإلكتروني', 'إعداد Google Ads', 'خدمة'), ('GDS-MAR-051', 'التسويق الإلكتروني', 'إعداد Meta Ads', 'خدمة'), ('GDS-EDU-052', 'التعليم والعمل الحر', 'دورات البرمجة', 'دورة رقمية'), ('GDS-EDU-053', 'التعليم والعمل الحر', 'دورات التصميم', 'دورة رقمية'), ('GDS-EDU-054', 'التعليم والعمل الحر', 'دورات التسويق', 'دورة رقمية'), ('GDS-EDU-055', 'التعليم والعمل الحر', 'دورات الذكاء الاصطناعي', 'دورة رقمية'), ('GDS-EDU-056', 'التعليم والعمل الحر', 'دورات اللغة الإنجليزية', 'دورة رقمية'), ('GDS-EDU-057', 'التعليم والعمل الحر', 'قوالب CV احترافية', 'منتج رقمي'), ('GDS-EDU-058', 'التعليم والعمل الحر', 'قوالب Portfolio', 'منتج رقمي'), ('GDS-EDU-059', 'التعليم والعمل الحر', 'قوالب Excel', 'منتج رقمي'), ('GDS-EDU-060', 'التعليم والعمل الحر', 'كتب إلكترونية مرخصة', 'منتج رقمي'), ('GDS-EDU-061', 'التعليم والعمل الحر', 'إعداد السيرة الذاتية', 'خدمة'), ('GDS-EDU-062', 'التعليم والعمل الحر', 'الترجمة', 'خدمة'), ('GDS-ENT-063', 'الترفيه والاشتراكات', 'Spotify Premium', 'اشتراك'), ('GDS-ENT-064', 'الترفيه والاشتراكات', 'YouTube Premium', 'اشتراك'), ('GDS-ENT-065', 'الترفيه والاشتراكات', 'Netflix', 'اشتراك/بطاقة'), ('GDS-ENT-066', 'الترفيه والاشتراكات', 'Disney+', 'اشتراك/بطاقة'), ('GDS-ENT-067', 'الترفيه والاشتراكات', 'Crunchyroll', 'اشتراك'), ('GDS-ENT-068', 'الترفيه والاشتراكات', 'Apple Music', 'اشتراك/بطاقة'), ('GDS-ENT-069', 'الترفيه والاشتراكات', 'Amazon Prime Video', 'اشتراك/بطاقة'), ('GDS-ENT-070', 'الترفيه والاشتراكات', 'خدمات الكتب الصوتية', 'اشتراك/بطاقة'), ('GDS-GAM-071', 'البطاقات وشحن الألعاب', 'Steam Gift Card', 'بطاقة رقمية'), ('GDS-GAM-072', 'البطاقات وشحن الألعاب', 'PlayStation Store', 'بطاقة رقمية'), ('GDS-GAM-073', 'البطاقات وشحن الألعاب', 'Xbox Gift Card', 'بطاقة رقمية'), ('GDS-GAM-074', 'البطاقات وشحن الألعاب', 'Nintendo eShop', 'بطاقة رقمية'), ('GDS-GAM-075', 'البطاقات وشحن الألعاب', 'Google Play', 'بطاقة رقمية'), ('GDS-GAM-076', 'البطاقات وشحن الألعاب', 'Apple Gift Card', 'بطاقة رقمية'), ('GDS-GAM-077', 'البطاقات وشحن الألعاب', 'PUBG Mobile UC', 'شحن لعبة'), ('GDS-GAM-078', 'البطاقات وشحن الألعاب', 'Free Fire Diamonds', 'شحن لعبة'), ('GDS-GAM-079', 'البطاقات وشحن الألعاب', 'Mobile Legends Diamonds', 'شحن لعبة'), ('GDS-GAM-080', 'البطاقات وشحن الألعاب', 'Roblox Gift Card', 'بطاقة رقمية'), ('GDS-GAM-081', 'البطاقات وشحن الألعاب', 'Valorant Points', 'شحن لعبة'), ('GDS-GAM-082', 'البطاقات وشحن الألعاب', 'EA FC Points', 'شحن لعبة'), ('GDS-BUS-083', 'أدوات الأعمال والإنتاجية', 'Microsoft 365', 'اشتراك'), ('GDS-BUS-084', 'أدوات الأعمال والإنتاجية', 'Google Workspace', 'اشتراك أعمال'), ('GDS-BUS-085', 'أدوات الأعمال والإنتاجية', 'Notion', 'اشتراك'), ('GDS-BUS-086', 'أدوات الأعمال والإنتاجية', 'Trello', 'اشتراك'), ('GDS-BUS-087', 'أدوات الأعمال والإنتاجية', 'Monday.com', 'اشتراك'), ('GDS-BUS-088', 'أدوات الأعمال والإنتاجية', 'Zoom Pro', 'اشتراك'), ('GDS-BUS-089', 'أدوات الأعمال والإنتاجية', 'Dropbox', 'اشتراك'), ('GDS-BUS-090', 'أدوات الأعمال والإنتاجية', 'Grammarly', 'اشتراك'), ('GDS-BUS-091', 'أدوات الأعمال والإنتاجية', 'إدارة البريد الإلكتروني', 'خدمة'), ('GDS-BUS-092', 'أدوات الأعمال والإنتاجية', 'قوالب إدارة المشاريع', 'منتج رقمي'), ('GDS-BUS-093', 'أدوات الأعمال والإنتاجية', 'قوالب الفواتير', 'منتج رقمي'), ('GDS-BUS-094', 'أدوات الأعمال والإنتاجية', 'قوالب المحاسبة', 'منتج رقمي')]
+
 CATEGORIES = [
     "الذكاء الاصطناعي",
     "التصميم والمونتاج",
@@ -170,6 +172,24 @@ def init_db():
                 ALTER TABLE products ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT TRUE
             """)
             cur.execute("ALTER TABLE products ADD COLUMN IF NOT EXISTS image_url TEXT")
+            # Commercial catalog metadata; additive migrations preserve existing rows.
+            cur.execute("ALTER TABLE products ADD COLUMN IF NOT EXISTS sku TEXT")
+            cur.execute("ALTER TABLE products ADD COLUMN IF NOT EXISTS purchase_cost_dzd TEXT")
+            cur.execute("ALTER TABLE products ADD COLUMN IF NOT EXISTS purchase_cost_usd TEXT")
+            cur.execute("ALTER TABLE products ADD COLUMN IF NOT EXISTS supplier_url TEXT")
+            cur.execute("ALTER TABLE products ADD COLUMN IF NOT EXISTS availability_status TEXT NOT NULL DEFAULT 'قيد التحقق'")
+            cur.execute("ALTER TABLE products ADD COLUMN IF NOT EXISTS listing_status TEXT NOT NULL DEFAULT 'مسودة - غير منشور'")
+            cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS products_sku_unique_idx ON products(sku) WHERE sku IS NOT NULL")
+            # Seed the 94 catalog entries once as unpublished drafts. No prices or suppliers are invented.
+            for sku, category, name, product_type in GDS_CATALOG_SEED:
+                cur.execute("""
+                    INSERT INTO products(name,category,price,currency,description,product_type,active,sku,
+                                         availability_status,listing_status)
+                    VALUES(%s,%s,'0','DZD',%s,%s,FALSE,%s,'قيد التحقق','مسودة - غير منشور')
+                    ON CONFLICT (sku) WHERE sku IS NOT NULL DO NOTHING
+                """, (name, category,
+                      'عنصر من الكتالوج التجاري لـ GDS. يلزم التحقق من المورد والتكلفة وسعر البيع وشروط إعادة البيع قبل النشر.',
+                      product_type, sku))
 
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS orders (
@@ -1275,8 +1295,7 @@ def _render_storefront(category=""):
     con = db()
     try:
         with con.cursor() as cur:
-            cur.execute("SELECT DISTINCT category FROM products WHERE active=TRUE ORDER BY category")
-            categories = [r["category"] for r in cur.fetchall()]
+            categories = CATEGORIES[:]
             if category and category not in categories:
                 abort(404)
             sql = "SELECT id,name,category,price,currency,description,image_url FROM products WHERE active=TRUE"
@@ -2234,10 +2253,14 @@ html{scroll-behavior:smooth}body{font-family:Arial,"Segoe UI",sans-serif!importa
  <section class="panel"><div class="tablewrap"><table><thead><tr><th>رقم الطلب</th><th>المنتج</th><th>الزبون</th><th>الإجمالي</th><th>حالة الطلب</th><th>حالة الدفع</th><th>التاريخ</th></tr></thead><tbody>
  {% for o in orders[:8] %}<tr><td><strong>#{{o.id}}</strong></td><td>{{o.product}}</td><td>{{o.username or 'بدون اسم'}}</td><td>{{o.total_amount if o.total_amount is not none else '—'}} {{o.currency or 'DZD'}}</td><td><span class="pill {% if o.status=='مكتمل' %}good{% elif o.status=='مرفوض' %}bad{% else %}warn{% endif %}">{{o.status}}</span></td><td><span class="pill {% if o.payment_status=='مدفوع بالكامل' %}good{% elif o.payment_status=='غير مدفوع' %}bad{% else %}warn{% endif %}">{{o.payment_status}}</span></td><td>{{o.created_at}}</td></tr>{% else %}<tr><td colspan="7" class="empty">لا توجد طلبات حتى الآن.</td></tr>{% endfor %}
  </tbody></table></div></section>
+ <div class="sectionhead" id="store-categories"><div><h2>أقسام المتجر</h2><p>الأقسام التجارية المعتمدة في واجهة المتجر ونموذج إضافة المنتجات</p></div></div>
+ <section class="panel" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px">
+ {% for c in categories %}<a href="/category/{{c|urlencode}}" style="display:flex;justify-content:space-between;align-items:center;padding:13px 15px;border:1px solid #e7edf4;border-radius:12px;background:#fbfcfe"><strong>{{c}}</strong><span style="color:#9a7738">فتح القسم ←</span></a>{% endfor %}
+ </section>
  <div class="sectionhead" id="add-product"><div><h2>إضافة منتج جديد</h2><p>أضف منتجاً إلى كتالوج المتجر</p></div></div>
- <section class="panel formpanel"><form method="post" class="formrow">""" + csrf_input() + """<input type="hidden" name="action" value="add"><input name="name" placeholder="اسم المنتج" required><select name="category">{% for c in categories %}<option value="{{c}}">{{c}}</option>{% endfor %}</select><input name="price" type="number" min="0" step=".01" placeholder="السعر" required><select name="currency"><option value="DZD">DZD</option><option value="USD">USD</option></select><input name="description" placeholder="وصف مختصر للمنتج"><input name="image_url" type="url" placeholder="رابط صورة HTTPS (اختياري)"><button class="gold" type="submit">+ إضافة المنتج</button></form></section>
+ <section class="panel formpanel"><form method="post" class="formrow">""" + csrf_input() + """<input type="hidden" name="action" value="add"><input name="name" placeholder="اسم المنتج" required><select name="category">{% for c in categories %}<option value="{{c}}">{{c}}</option>{% endfor %}</select><input name="price" type="number" min="0" step=".01" placeholder="السعر" required><select name="currency"><option value="DZD">DZD</option><option value="USD">USD</option></select><input name="description" placeholder="وصف مختصر للمنتج"><input name="image_url" type="url" placeholder="رابط صورة HTTPS (اختياري)"><input name="sku" placeholder="SKU (اختياري)"><input name="purchase_cost_dzd" type="number" min="0" step=".01" placeholder="تكلفة الشراء DZD"><input name="purchase_cost_usd" type="number" min="0" step=".01" placeholder="تكلفة الشراء USD"><input name="supplier_url" type="url" placeholder="رابط المورد HTTPS (مطلوب للنشر)"><select name="active"><option value="0" selected>مسودة غير منشورة</option><option value="1">نشر بعد التحقق</option></select><button class="gold" type="submit">+ إضافة المنتج</button></form></section>
  <div class="sectionhead" id="products"><div><h2>إدارة المنتجات</h2><p>تعديل بيانات المنتجات أو حذفها</p></div></div>
- <section class="panel">{% for p in products %}<div class="productrow"><div class="productmeta">المنتج رقم #{{p.id}} · {{p.currency or 'DZD'}}</div><form method="post" class="editrow">""" + csrf_input() + """<input type="hidden" name="action" value="edit"><input type="hidden" name="id" value="{{p.id}}"><input name="name" value="{{p.name}}" required><select name="category">{% for c in categories %}<option value="{{c}}" {% if c==p.category %}selected{% endif %}>{{c}}</option>{% endfor %}</select><input name="price" type="number" min="0" step=".01" value="{{p.price}}" required><select name="currency"><option value="DZD" {% if p.currency=='DZD' %}selected{% endif %}>DZD</option><option value="USD" {% if p.currency=='USD' %}selected{% endif %}>USD</option></select><input name="description" value="{{p.description or ''}}" placeholder="وصف مختصر"><input name="image_url" type="url" value="{{p.image_url or ''}}" placeholder="رابط صورة HTTPS"><button type="submit">حفظ التعديل</button></form><form method="post" class="deleteform" onsubmit="return confirm('هل تريد حذف هذا المنتج؟')">""" + csrf_input() + """<input type="hidden" name="action" value="delete"><input type="hidden" name="id" value="{{p.id}}"><button class="danger" type="submit">حذف المنتج</button></form></div>{% else %}<div class="empty">لا توجد منتجات مسجلة حالياً.</div>{% endfor %}</section>
+ <section class="panel">{% for p in products %}<div class="productrow"><div class="productmeta">المنتج رقم #{{p.id}} · {{p.currency or 'DZD'}} · {{p.sku or 'بدون SKU'}} · {{p.listing_status or ('منشور' if p.active else 'مسودة')}}</div><form method="post" class="editrow">""" + csrf_input() + """<input type="hidden" name="action" value="edit"><input type="hidden" name="id" value="{{p.id}}"><input name="name" value="{{p.name}}" required><select name="category">{% for c in categories %}<option value="{{c}}" {% if c==p.category %}selected{% endif %}>{{c}}</option>{% endfor %}</select><input name="price" type="number" min="0" step=".01" value="{{p.price}}" required><select name="currency"><option value="DZD" {% if p.currency=='DZD' %}selected{% endif %}>DZD</option><option value="USD" {% if p.currency=='USD' %}selected{% endif %}>USD</option></select><input name="description" value="{{p.description or ''}}" placeholder="وصف مختصر"><input name="image_url" type="url" value="{{p.image_url or ''}}" placeholder="رابط صورة HTTPS"><input name="sku" value="{{p.sku or ''}}" placeholder="SKU"><input name="purchase_cost_dzd" type="number" min="0" step=".01" value="{{p.purchase_cost_dzd or ''}}" placeholder="تكلفة الشراء DZD"><input name="purchase_cost_usd" type="number" min="0" step=".01" value="{{p.purchase_cost_usd or ''}}" placeholder="تكلفة الشراء USD"><input name="supplier_url" type="url" value="{{p.supplier_url or ''}}" placeholder="رابط المورد HTTPS"><select name="active"><option value="0" {% if not p.active %}selected{% endif %}>مسودة غير منشورة</option><option value="1" {% if p.active %}selected{% endif %}>منشور</option></select><button type="submit">حفظ التعديل</button></form><form method="post" class="deleteform" onsubmit="return confirm('هل تريد حذف هذا المنتج؟')">""" + csrf_input() + """<input type="hidden" name="action" value="delete"><input type="hidden" name="id" value="{{p.id}}"><button class="danger" type="submit">حذف المنتج</button></form></div>{% else %}<div class="empty">لا توجد منتجات مسجلة حالياً.</div>{% endfor %}</section>
  <div class="sectionhead" id="orders"><div><h2>إدارة الطلبات والمدفوعات</h2><p>تحديث حالة الطلب وتسجيل المدفوعات وإصدار الفواتير</p></div></div>
  <section class="panel">{% for o in orders %}<div class="ordercard"><div class="orderhead"><strong>طلب #{{o.id}} — {{o.product}}</strong><span class="pill">{{o.created_at}}</span></div><div class="muted">الزبون: {{o.username or 'بدون اسم'}} · Telegram ID: {{o.user_id}}<br>حالة الطلب: {{o.status}} · حالة الدفع: {{o.payment_status}}</div>
  <form method="post" class="orderform">""" + csrf_input() + """<input type="hidden" name="action" value="status"><input type="hidden" name="id" value="{{o.id}}"><select name="status">{% for st in ['جديد','قيد المعالجة','مكتمل','مرفوض'] %}<option value="{{st}}" {% if st==o.status %}selected{% endif %}>{{st}}</option>{% endfor %}</select><button type="submit">تحديث حالة الطلب</button></form>{% if o.status not in ['قيد المعالجة','مكتمل','مرفوض'] %}<form method="post" style="margin-top:7px">""" + csrf_input() + r"""<input type="hidden" name="action" value="accept_order"><input type="hidden" name="id" value="{{o.id}}"><button class="gold" type="submit">✓ قبول طلب الشراء</button></form>{% endif %}
@@ -2269,25 +2292,45 @@ def web_admin():
                     currency = request.form.get("currency", "DZD").strip().upper()
                     description = request.form.get("description", "").strip()[:1500]
                     image_url = request.form.get("image_url", "").strip()[:1000]
+                    active = request.form.get("active", "0") == "1"
+                    sku = request.form.get("sku", "").strip()[:80] or None
+                    supplier_url = request.form.get("supplier_url", "").strip()[:1000]
+                    cost_dzd = request.form.get("purchase_cost_dzd", "").strip()[:40] or None
+                    cost_usd = request.form.get("purchase_cost_usd", "").strip()[:40] or None
 
                     if not name or category not in CATEGORIES or currency not in ("DZD", "USD"):
                         return "تحقق من بيانات المنتج.", 400
                     if image_url and not image_url.startswith("https://"):
                         return "رابط الصورة يجب أن يبدأ بـ https://", 400
+                    if supplier_url and not supplier_url.startswith("https://"):
+                        return "رابط المورد يجب أن يبدأ بـ https://", 400
+                    if active and (price <= 0 or not supplier_url):
+                        return "لا يمكن نشر المنتج قبل تحديد سعر بيع موجب ورابط مورد موثوق.", 400
 
                     if action == "add":
                         cur.execute("""
-                            INSERT INTO products(name,category,price,currency,description,image_url)
-                            VALUES(%s,%s,%s,%s,%s,%s)
-                        """, (name, category, str(price), currency, description, image_url or None))
+                            INSERT INTO products(name,category,price,currency,description,image_url,active,sku,
+                                                 supplier_url,purchase_cost_dzd,purchase_cost_usd,
+                                                 listing_status,availability_status)
+                            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                        """, (name, category, str(price), currency, description, image_url or None,
+                              active, sku, supplier_url or None, cost_dzd, cost_usd,
+                              'منشور' if active else 'مسودة - غير منشور',
+                              'متاح' if active else 'قيد التحقق'))
 
                     else:
                         cur.execute("""
                             UPDATE products
-                            SET name=%s,category=%s,price=%s,currency=%s,description=%s,image_url=%s
+                            SET name=%s,category=%s,price=%s,currency=%s,description=%s,image_url=%s,
+                                active=%s,sku=COALESCE(%s,sku),supplier_url=%s,
+                                purchase_cost_dzd=%s,purchase_cost_usd=%s,
+                                listing_status=%s,availability_status=%s
                             WHERE id=%s
                         """, (
                             name, category, str(price), currency, description, image_url or None,
+                            active, sku, supplier_url or None, cost_dzd, cost_usd,
+                            'منشور' if active else 'مسودة - غير منشور',
+                            'متاح' if active else 'قيد التحقق',
                             valid_id(request.form.get("id"))
                         ))
 
