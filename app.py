@@ -43,6 +43,24 @@ app.config.update(
     MAX_CONTENT_LENGTH=2 * 1024 * 1024,
 )
 
+
+@app.after_request
+def add_security_headers(response):
+    """Apply baseline browser protections without breaking inline app templates."""
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if app.config.get("SESSION_COOKIE_SECURE"):
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    if request.endpoint and (
+        request.endpoint.startswith("admin_")
+        or request.endpoint in {"customer_account", "wallet_deposit_request", "customer_login", "customer_register"}
+    ):
+        response.headers.setdefault("Cache-Control", "no-store, private")
+        response.headers.setdefault("Pragma", "no-cache")
+    return response
+
 # OAuth sign-in (providers remain hidden until their credentials are configured).
 OAUTH_BASE_URL = os.getenv("OAUTH_REDIRECT_BASE_URL", "https://global-digital-shop.onrender.com").rstrip("/")
 GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "").strip()
@@ -361,6 +379,14 @@ def init_db():
             cur.execute("""
                 CREATE INDEX IF NOT EXISTS idx_wallet_deposit_status_date
                 ON wallet_deposit_requests(status, created_at DESC)
+            """)
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS idx_wallet_deposit_customer_date
+                ON wallet_deposit_requests(customer_id, created_at DESC)
+            """)
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS idx_wallet_deposit_account_date
+                ON wallet_deposit_requests(customer_account_id, created_at DESC)
             """)
 
             cur.execute("""
@@ -3751,25 +3777,58 @@ html{scroll-behavior:smooth}body{font-family:Arial,"Segoe UI",sans-serif!importa
 def wallet_deposit_request():
     if request.method == "GET":
         return render_template_string(WALLET_DEPOSIT_HTML)
+
     customer_id = request.form.get("customer_id", "").strip()
     account_id = session.get("customer_account_id")
     provider = request.form.get("provider", "").strip()
     reference = request.form.get("customer_reference", "").strip() or None
+
     try:
         amount = money(request.form.get("amount", ""))
-        if customer_id:
+        if amount <= 0 or amount > Decimal("10000000.00"):
+            raise ValueError("المبلغ يجب أن يكون أكبر من صفر وألا يتجاوز 10,000,000.")
+        if reference and len(reference) > 180:
+            raise ValueError("مرجع الدفع يجب ألا يتجاوز 180 حرفاً.")
+
+        if account_id:
+            # A signed-in web customer is always linked to their own account wallet.
+            customer_id = f"web:{account_id}"
+        elif customer_id:
             if len(customer_id) > 40 or not customer_id.isdigit():
                 raise ValueError("أدخل Telegram ID صحيحاً بالأرقام فقط.")
-        elif account_id:
-            customer_id = f"web:{account_id}"
         else:
-            raise ValueError("أدخل Telegram ID صحيحاً بالأرقام فقط.")
-        if provider not in MERCHANT_PAYMENT_PROVIDERS or amount <= 0:
-            raise ValueError("بيانات طلب الشحن غير صحيحة.")
+            raise ValueError("سجّل الدخول أو أدخل Telegram ID صحيحاً.")
+
+        if provider not in MERCHANT_PAYMENT_PROVIDERS:
+            raise ValueError("طريقة الدفع غير معتمدة.")
         currency = "USD" if provider == "PayPal" else "DZD"
+
         con = db()
         try:
             with con.cursor() as cur:
+                # Serialize per-customer requests and limit abuse without relying
+                # on in-memory counters that reset on Render restarts.
+                identity = f"account:{account_id}" if account_id else f"telegram:{customer_id}"
+                cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"gds-deposit-limit:{identity}",))
+                if account_id:
+                    cur.execute("""
+                        SELECT COUNT(*) AS request_count
+                        FROM wallet_deposit_requests
+                        WHERE customer_account_id=%s
+                          AND created_at >= CURRENT_TIMESTAMP - INTERVAL '24 hours'
+                    """, (account_id,))
+                else:
+                    cur.execute("""
+                        SELECT COUNT(*) AS request_count
+                        FROM wallet_deposit_requests
+                        WHERE customer_id=%s
+                          AND created_at >= CURRENT_TIMESTAMP - INTERVAL '24 hours'
+                    """, (customer_id,))
+                request_count = int(cur.fetchone()["request_count"] or 0)
+                if request_count >= 5:
+                    con.rollback()
+                    return "وصلت إلى الحد اليومي لطلبات الشحن (5 طلبات). حاول غداً أو تواصل مع الإدارة.", 429
+
                 cur.execute("""
                     INSERT INTO wallet_deposit_requests
                     (customer_id,customer_account_id,provider,currency,amount,customer_reference)
@@ -3779,11 +3838,16 @@ def wallet_deposit_request():
             con.commit()
         finally:
             con.close()
+
         return (f"<html lang='ar' dir='rtl'><meta charset='utf-8'><body style='font-family:Arial;padding:25px'>"
                 f"<h2>تم استلام طلب الشحن #{request_id}</h2><p>الحالة: قيد المراجعة.</p>"
-                "<p>لن يضاف الرصيد حتى تتحقق الإدارة من وصول الأموال فعلياً.</p></body></html>")
+                "<p>لن يضاف الرصيد حتى تتحقق الإدارة من وصول المبلغ والعملة والمرجع فعلياً.</p>"
+                "<p><a href='/account'>العودة إلى حسابي</a> | <a href='/'>المتجر</a></p></body></html>")
     except ValueError as exc:
         return f"<p dir='rtl'>{str(exc)}</p><a href='/wallet/deposit'>العودة</a>", 400
+    except Exception:
+        app.logger.exception("Wallet deposit request creation failed")
+        return "تعذر إرسال طلب الشحن حالياً. لم تتم إضافة أي رصيد؛ حاول لاحقاً.", 500
 
 
 WALLET_DEPOSITS_ADMIN_HTML = """<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -3793,7 +3857,7 @@ WALLET_DEPOSITS_ADMIN_HTML = """<!doctype html><html lang="ar" dir="rtl"><meta c
 html{scroll-behavior:smooth}body{font-family:Arial,"Segoe UI",sans-serif!important}a{transition:color .18s,border-color .18s,background .18s}input,select,textarea{font:inherit;max-width:100%;outline:none;transition:border-color .18s,box-shadow .18s}input:focus,select:focus,textarea:focus{border-color:#c8a65b!important;box-shadow:0 0 0 3px #d9b35f22}button{cursor:pointer;transition:transform .18s,filter .18s,box-shadow .18s}button:hover{filter:brightness(1.04);transform:translateY(-1px)}table tr:hover td{background:#fbfcfe}th{font-weight:700!important}</style>
 <div class="wrap"><h2>طلبات شحن المحفظة</h2><p><a href="/admin/wallet">محفظة المتجر</a> | <a href="/admin/wallet/deposits">طلبات الشحن</a> | <a href="/admin">لوحة الإدارة</a></p>
 {% for r in rows %}<div class="card"><h3>طلب #{{r.id}} — {{r.status_label}}</h3><p>العميل: {{r.customer_id}} | {{r.provider}} | {{r.amount}} {{r.currency}}{% if r.customer_account_id %} | مرتبط بمحفظة حساب العميل{% else %} | طلب غير مرتبط بحساب متجر{% endif %}</p><p>مرجع العميل: {{r.customer_reference or '—'}} | تاريخ الطلب: {{r.created_at}}</p>
-{% if r.status == 'pending' %}<form method="post">""" + csrf_input() + r"""<input type="hidden" name="request_id" value="{{r.id}}"><input type="hidden" name="action" value="approve"><label>المرجع الذي تحققت منه فعلياً</label><input name="verified_reference" maxlength="180" required placeholder="مرجع العملية الظاهر في حسابك"><input name="admin_note" maxlength="500" placeholder="ملاحظة التحقق (اختياري)"><button type="submit">تأكيد وصول المال وإضافة الحركة</button></form>
+{% if r.status == 'pending' %}<form method="post">""" + csrf_input() + r"""<input type="hidden" name="request_id" value="{{r.id}}"><input type="hidden" name="action" value="approve"><p class="muted"><strong>قبل الاعتماد:</strong> طابق المبلغ والعملة والمرجع مع العملية الظاهرة في حساب PayPal أو BaridiMob، ولا تعتمد على صورة أو مرجع يرسله العميل وحده.</p><label>المرجع الذي تحققت منه فعلياً</label><input name="verified_reference" maxlength="180" required placeholder="مرجع العملية الظاهر في حسابك"><input name="admin_note" maxlength="500" placeholder="ملاحظة التحقق (اختياري)"><button type="submit">تأكيد وصول المال وإضافة الحركة</button></form>
 <form method="post">""" + csrf_input() + r"""<input type="hidden" name="request_id" value="{{r.id}}"><input type="hidden" name="action" value="reject"><input name="admin_note" maxlength="500" placeholder="سبب الرفض"><button type="submit">رفض الطلب</button></form>{% else %}<p class="muted">تمت المراجعة: {{r.reviewed_at}} — {{r.admin_note or ''}} — مرجع التحقق: {{r.verified_reference or '—'}}</p>{% endif %}</div>{% else %}<div class="card">لا توجد طلبات شحن.</div>{% endfor %}</div></html>"""
 
 
