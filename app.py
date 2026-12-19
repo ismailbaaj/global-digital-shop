@@ -289,6 +289,34 @@ def init_db():
                 ON merchant_wallet_transactions(created_at DESC)
             """)
 
+            # Customer wallet top-up requests. Requests are pending until
+            # an administrator independently verifies receipt of funds.
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS wallet_deposit_requests (
+                    id BIGSERIAL PRIMARY KEY,
+                    customer_id TEXT NOT NULL,
+                    provider TEXT NOT NULL CHECK(provider IN ('PayPal','BaridiMob')),
+                    currency TEXT NOT NULL CHECK(currency IN ('USD','DZD')),
+                    amount NUMERIC(18,2) NOT NULL CHECK(amount > 0),
+                    customer_reference TEXT,
+                    verified_reference TEXT,
+                    status TEXT NOT NULL DEFAULT 'pending'
+                        CHECK(status IN ('pending','approved','rejected')),
+                    admin_note TEXT,
+                    reviewed_by TEXT,
+                    reviewed_at TIMESTAMP,
+                    wallet_transaction_id BIGINT UNIQUE
+                        REFERENCES merchant_wallet_transactions(id),
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    CHECK ((provider='PayPal' AND currency='USD') OR
+                           (provider='BaridiMob' AND currency='DZD'))
+                )
+            """)
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS idx_wallet_deposit_status_date
+                ON wallet_deposit_requests(status, created_at DESC)
+            """)
+
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS expenses (
                     id SERIAL PRIMARY KEY,
@@ -621,6 +649,7 @@ def main_menu():
             ],
             [
                 {"text": "🌐 اللغة"},
+                {"text": "💳 شحن المحفظة"},
                 {"text": "📞 التواصل"}
             ]
         ],
@@ -1354,6 +1383,14 @@ def webhook():
 
             send(chat_id, result or "ليس لديك طلبات حالياً.")
 
+        elif text == "💳 شحن المحفظة":
+            send(
+                chat_id,
+                "💳 لطلب شحن محفظة المتجر، افتح الرابط التالي وأدخل رقم Telegram ID الخاص بك والمبلغ وطريقة الدفع:\n"
+                "https://global-digital-shop.onrender.com/wallet/deposit\n\n"
+                "تنبيه: الطلب يبقى قيد المراجعة. لا يُضاف أي رصيد حتى تتحقق الإدارة من وصول المال فعلياً."
+            )
+
         elif text == "🌐 اللغة":
             send(chat_id, "اللغة العربية متاحة حالياً.")
 
@@ -1484,6 +1521,7 @@ DASHBOARD_HTML = """<!doctype html>
   <a href="/admin/customers"><span class="ico">♙</span>الزبائن</a>
   <a href="/admin/finance"><span class="ico">◈</span>المالية</a>
   <a href="/admin/wallet"><span class="ico">▣</span>محفظة المتجر</a>
+  <a href="/admin/wallet/deposits"><span class="ico">＋</span>طلبات شحن المحفظة</a>
   <a href="/admin/expenses"><span class="ico">↗</span>المصاريف</a>
   <a href="/admin/deliveries"><span class="ico">⇢</span>التسليم</a>
   <a href="/admin/subscriptions"><span class="ico">◷</span>الاشتراكات</a>
@@ -2938,6 +2976,118 @@ def admin_merchant_wallet():
         con.rollback()
         app.logger.exception("Merchant wallet page failed")
         return "حدث خطأ أثناء تحميل محفظة المتجر أو حفظ الحركة.", 500
+    finally:
+        con.close()
+
+
+# =====================================================
+# CUSTOMER WALLET TOP-UP REQUESTS + ADMIN REVIEW
+# =====================================================
+
+WALLET_DEPOSIT_HTML = """<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>طلب شحن محفظة GDS</title>
+<style>body{font-family:Arial;background:#f3f5f9;color:#243047;padding:18px}.box{max-width:560px;margin:25px auto;background:white;padding:22px;border-radius:14px}input,select,button{width:100%;box-sizing:border-box;padding:12px;margin:7px 0;border:1px solid #d9dfeb;border-radius:8px}button{background:#142743;color:white;border:0;font-weight:bold}.hint{line-height:1.8;color:#58677e;font-size:14px}</style>
+<div class="box"><h2>Global Digital Shop</h2><h3>طلب شحن المحفظة</h3>
+<p class="hint">أرسل طلباً فقط بعد تنفيذ الدفع إلى حساب المتجر. لا يتم إضافة الرصيد تلقائياً؛ ستراجعه الإدارة بعد التحقق من وصول الأموال.</p>
+<form method="post">""" + csrf_input() + r"""
+<label>Telegram ID</label><input name="customer_id" inputmode="numeric" maxlength="40" required placeholder="رقم حسابك في Telegram">
+<label>طريقة الدفع</label><select name="provider" required><option value="PayPal">PayPal — USD</option><option value="BaridiMob">BaridiMob — DZD</option></select>
+<label>المبلغ</label><input name="amount" type="number" min="0.01" max="10000000" step="0.01" required>
+<label>مرجع الدفع أو ملاحظة (اختياري)</label><input name="customer_reference" maxlength="180" placeholder="لا تضع كلمة مرور أو رمز تحقق">
+<button type="submit">إرسال طلب الشحن</button></form>
+<p class="hint">PayPal الشخصي وBaridiMob يخضعان للتحقق اليدوي. لا ترسل بيانات الدخول أو OTP لأي شخص.</p></div></html>"""
+
+
+@app.route("/wallet/deposit", methods=["GET", "POST"])
+def wallet_deposit_request():
+    if request.method == "GET":
+        return render_template_string(WALLET_DEPOSIT_HTML)
+    customer_id = request.form.get("customer_id", "").strip()
+    provider = request.form.get("provider", "").strip()
+    reference = request.form.get("customer_reference", "").strip() or None
+    try:
+        amount = money(request.form.get("amount", ""))
+        if not customer_id or len(customer_id) > 40 or not customer_id.isdigit():
+            raise ValueError("أدخل Telegram ID صحيحاً بالأرقام فقط.")
+        if provider not in MERCHANT_PAYMENT_PROVIDERS or amount <= 0:
+            raise ValueError("بيانات طلب الشحن غير صحيحة.")
+        currency = "USD" if provider == "PayPal" else "DZD"
+        con = db()
+        try:
+            with con.cursor() as cur:
+                cur.execute("""
+                    INSERT INTO wallet_deposit_requests
+                    (customer_id,provider,currency,amount,customer_reference)
+                    VALUES(%s,%s,%s,%s,%s) RETURNING id
+                """, (customer_id, provider, currency, amount, reference))
+                request_id = cur.fetchone()["id"]
+            con.commit()
+        finally:
+            con.close()
+        return (f"<html lang='ar' dir='rtl'><meta charset='utf-8'><body style='font-family:Arial;padding:25px'>"
+                f"<h2>تم استلام طلب الشحن #{request_id}</h2><p>الحالة: قيد المراجعة.</p>"
+                "<p>لن يضاف الرصيد حتى تتحقق الإدارة من وصول الأموال فعلياً.</p></body></html>")
+    except ValueError as exc:
+        return f"<p dir='rtl'>{str(exc)}</p><a href='/wallet/deposit'>العودة</a>", 400
+
+
+WALLET_DEPOSITS_ADMIN_HTML = """<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{font-family:Arial;background:#f3f5f9;padding:16px;color:#26334a}.wrap{max-width:1050px;margin:auto}.card{background:white;padding:16px;border-radius:12px;margin:12px 0}input,select,button{padding:9px;margin:4px;border:1px solid #ddd;border-radius:7px}button{background:#142743;color:white;border:0}.muted{color:#64748b}</style>
+<div class="wrap"><h2>طلبات شحن المحفظة</h2><p><a href="/admin/wallet">محفظة المتجر</a> | <a href="/admin/wallet/deposits">طلبات الشحن</a> | <a href="/admin">لوحة الإدارة</a></p>
+{% for r in rows %}<div class="card"><h3>طلب #{{r.id}} — {{r.status_label}}</h3><p>العميل: {{r.customer_id}} | {{r.provider}} | {{r.amount}} {{r.currency}}</p><p>مرجع العميل: {{r.customer_reference or '—'}} | تاريخ الطلب: {{r.created_at}}</p>
+{% if r.status == 'pending' %}<form method="post">""" + csrf_input() + r"""<input type="hidden" name="request_id" value="{{r.id}}"><input type="hidden" name="action" value="approve"><label>المرجع الذي تحققت منه فعلياً</label><input name="verified_reference" maxlength="180" required placeholder="مرجع العملية الظاهر في حسابك"><input name="admin_note" maxlength="500" placeholder="ملاحظة التحقق (اختياري)"><button type="submit">تأكيد وصول المال وإضافة الحركة</button></form>
+<form method="post">""" + csrf_input() + r"""<input type="hidden" name="request_id" value="{{r.id}}"><input type="hidden" name="action" value="reject"><input name="admin_note" maxlength="500" placeholder="سبب الرفض"><button type="submit">رفض الطلب</button></form>{% else %}<p class="muted">تمت المراجعة: {{r.reviewed_at}} — {{r.admin_note or ''}} — مرجع التحقق: {{r.verified_reference or '—'}}</p>{% endif %}</div>{% else %}<div class="card">لا توجد طلبات شحن.</div>{% endfor %}</div></html>"""
+
+
+@app.route("/admin/wallet/deposits", methods=["GET", "POST"])
+@admin_page
+def admin_wallet_deposits():
+    con = db()
+    try:
+        with con.cursor() as cur:
+            if request.method == "POST":
+                request_id = valid_id(request.form.get("request_id", ""))
+                action = request.form.get("action", "")
+                note = request.form.get("admin_note", "").strip() or None
+                cur.execute("""SELECT * FROM wallet_deposit_requests WHERE id=%s FOR UPDATE""", (request_id,))
+                dep = cur.fetchone()
+                if not dep:
+                    return "طلب الشحن غير موجود.", 404
+                if dep["status"] != "pending":
+                    return "تمت مراجعة هذا الطلب مسبقاً.", 409
+                if action == "reject":
+                    cur.execute("""UPDATE wallet_deposit_requests SET status='rejected',admin_note=%s,reviewed_by='admin',reviewed_at=CURRENT_TIMESTAMP WHERE id=%s AND status='pending'""", (note, request_id))
+                elif action == "approve":
+                    verified_ref = request.form.get("verified_reference", "").strip()
+                    if not verified_ref or len(verified_ref) > 180:
+                        return "مرجع التحقق الفعلي مطلوب.", 400
+                    cur.execute("""INSERT INTO merchant_wallet_accounts(provider,currency,account_label) VALUES(%s,%s,%s) ON CONFLICT(provider,currency) DO UPDATE SET account_label=merchant_wallet_accounts.account_label RETURNING id""", (dep["provider"], dep["currency"], "حساب المتجر"))
+                    account_id = cur.fetchone()["id"]
+                    ledger_ref = verified_ref
+                    cur.execute("""INSERT INTO merchant_wallet_transactions(account_id,transaction_type,amount,provider_reference,note,verified_by) VALUES(%s,'قبض',%s,%s,%s,'admin') RETURNING id""", (account_id, dep["amount"], ledger_ref, f"طلب شحن #{request_id}. {note or ''}"))
+                    tx_id = cur.fetchone()["id"]
+                    cur.execute("""UPDATE wallet_deposit_requests SET status='approved',verified_reference=%s,admin_note=%s,reviewed_by='admin',reviewed_at=CURRENT_TIMESTAMP,wallet_transaction_id=%s WHERE id=%s AND status='pending'""", (verified_ref, note, tx_id, request_id))
+                    if cur.rowcount != 1:
+                        raise ValueError("تعذر اعتماد الطلب؛ أعد تحميل الصفحة.")
+                else:
+                    return "إجراء غير معروف.", 400
+                con.commit()
+                if action == "approve":
+                    try:
+                        send(dep["customer_id"], f"تم اعتماد طلب شحن المحفظة #{request_id} بقيمة {dep['amount']} {dep['currency']} بعد التحقق من وصول الدفع.")
+                    except Exception:
+                        app.logger.exception("Could not notify wallet depositor")
+                return redirect("/admin/wallet/deposits")
+            cur.execute("""SELECT *, CASE status WHEN 'pending' THEN 'قيد المراجعة' WHEN 'approved' THEN 'معتمد' ELSE 'مرفوض' END AS status_label FROM wallet_deposit_requests ORDER BY CASE WHEN status='pending' THEN 0 ELSE 1 END,created_at DESC LIMIT 250""")
+            rows = cur.fetchall()
+        return render_template_string(WALLET_DEPOSITS_ADMIN_HTML, rows=rows)
+    except psycopg2.errors.UniqueViolation:
+        con.rollback()
+        return "مرجع الدفع مسجل مسبقاً. لم تتم إضافة أي رصيد.", 409
+    except Exception:
+        con.rollback()
+        app.logger.exception("Wallet deposit review failed")
+        return "حدث خطأ أثناء مراجعة طلب الشحن.", 500
     finally:
         con.close()
 
