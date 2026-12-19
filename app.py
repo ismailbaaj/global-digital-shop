@@ -474,6 +474,10 @@ def init_db():
                 )
             """)
             cur.execute("CREATE INDEX IF NOT EXISTS idx_customer_oauth_account ON customer_oauth_identities(customer_account_id)")
+            # Link future wallet deposit requests to signed-in web customer accounts.
+            # Existing requests remain untouched and retain their original customer_id.
+            cur.execute("ALTER TABLE wallet_deposit_requests ADD COLUMN IF NOT EXISTS customer_account_id BIGINT REFERENCES customer_accounts(id) ON DELETE SET NULL")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_wallet_deposit_customer_account ON wallet_deposit_requests(customer_account_id, created_at DESC)")
             cur.execute("ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_account_id BIGINT REFERENCES customer_accounts(id) ON DELETE SET NULL")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_orders_customer_account ON orders(customer_account_id, created_at DESC)")
 
@@ -1332,8 +1336,15 @@ CART_HTML = r"""<!doctype html><html lang="ar" dir="rtl"><head><meta charset="ut
 </style></head><body><main class="wrap"><a href="/">← متابعة التسوق</a><h1>سلة المشتريات 🛒</h1>{% if items %}<section class="panel">{% for item in items %}<div class="row"><div><b>{{item.name}}</b><div class="muted">{{item.category}} · {{item.price}} {{item.currency}}</div><div class="muted">الكمية: {{item.quantity}}</div></div><form method="post" action="/cart/remove/{{item.id}}"><input type="hidden" name="_csrf_token" value="{{csrf_token_value}}"><button class="btn danger">إزالة</button></form></div>{% endfor %}<p class="muted">يتم إتمام الطلبات حسب العملة. لا يمكن جمع عملات مختلفة في عملية دفع واحدة.</p><div class="total">الإجمالي: {{total}} {{currency}}</div></section><section class="panel"><h2>بيانات إتمام الطلب</h2><form method="post" action="/checkout"><input type="hidden" name="_csrf_token" value="{{csrf_token_value}}"><div class="grid"><input class="field" name="customer_name" placeholder="الاسم الكامل" maxlength="120" value="{{customer_name or ''}}" required><input class="field" name="customer_contact" placeholder="البريد الإلكتروني أو الهاتف" maxlength="180" value="{{customer_email or ''}}" required></div><select class="field" name="payment_method" required><option value="">اختر وسيلة الدفع</option>{% if currency=='USD' %}<option value="PayPal">PayPal — USD</option>{% else %}<option value="BaridiMob">BaridiMob — DZD</option>{% endif %}</select><button class="btn" type="submit">تأكيد الطلب</button></form><p class="muted">لن يتم اعتماد الدفع أو تسليم المنتجات إلا بعد التحقق الفعلي من وصول الأموال.</p></section>{% else %}<section class="panel"><h2>سلتك فارغة حالياً</h2><p class="muted">تصفح المنتجات وأضف ما تحتاجه إلى السلة.</p><a href="/">اكتشف المنتجات</a></section>{% endif %}</main></body></html>"""
 
 ACCOUNT_HTML = r"""<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>حسابي | GDS</title><style>
-*{box-sizing:border-box}body{margin:0;background:#f4f6fa;color:#17243a;font-family:Arial,"Segoe UI",sans-serif}.wrap{max-width:1050px;margin:32px auto;padding:0 16px}.panel{background:#fff;border:1px solid #e5eaf1;border-radius:17px;padding:20px;margin:14px 0;overflow:auto}.muted{color:#718096;font-size:13px}.table{width:100%;border-collapse:collapse;min-width:600px}.table td,.table th{text-align:right;padding:13px;border-bottom:1px solid #edf0f4;font-size:13px}.pill{background:#fff3d9;color:#86631f;border-radius:20px;padding:6px 10px}.btn{border:0;border-radius:9px;padding:11px 16px;background:#d9b35f;color:#17243a;font-weight:bold}
-</style></head><body><main class="wrap"><a href="/">← المتجر</a><h1>مرحباً، {{customer.full_name}}</h1><p class="muted">{{customer.email}} · عضو منذ {{customer.created_at}}</p><section class="panel"><h2>طلباتي</h2>{% if orders %}<table class="table"><tr><th>رقم الطلب</th><th>المنتج</th><th>المبلغ</th><th>حالة الطلب</th><th>حالة الدفع</th><th>التاريخ</th></tr>{% for o in orders %}<tr><td>#{{o.id}}</td><td>{{o.product}}</td><td>{{o.total_amount}} {{o.currency}}</td><td><span class="pill">{{o.status}}</span></td><td>{{o.payment_status}}</td><td>{{o.created_at}}</td></tr>{% endfor %}</table>{% else %}<p class="muted">لا توجد طلبات بعد. ابدأ التسوق الآن.</p>{% endif %}</section><section class="panel"><a href="/wallet/deposit">شحن المحفظة</a> · <a href="/cart">سلة المشتريات</a> · <form method="post" action="/logout" style="display:inline"><input type="hidden" name="_csrf_token" value="{{csrf_token_value}}"><button class="btn">تسجيل الخروج</button></form></section></main></body></html>"""
+*{box-sizing:border-box}body{margin:0;background:#f4f6fa;color:#17243a;font-family:Arial,"Segoe UI",sans-serif}.wrap{max-width:1120px;margin:28px auto;padding:0 15px}.top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}.brand{font-weight:900;letter-spacing:.4px}.brand span{color:#c69b43}.muted{color:#718096;font-size:13px;line-height:1.8}.panel{background:#fff;border:1px solid #e5eaf1;border-radius:17px;padding:20px;margin:14px 0;box-shadow:0 9px 28px #13233b08;overflow:hidden}.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:18px 0}.stat{background:linear-gradient(145deg,#fff,#f8fafc);border:1px solid #e5eaf1;border-radius:15px;padding:17px}.stat small{display:block;color:#718096;margin-bottom:9px}.stat strong{font-size:23px}.actions{display:flex;gap:10px;flex-wrap:wrap}.btn,.action{display:inline-block;border:0;border-radius:10px;padding:11px 16px;background:#d9b35f;color:#17243a;font-weight:bold;text-decoration:none;cursor:pointer}.action.dark{background:#142743;color:#fff}.table-wrap{overflow-x:auto}.table{width:100%;border-collapse:collapse;min-width:650px}.table td,.table th{text-align:right;padding:13px 11px;border-bottom:1px solid #edf0f4;font-size:13px;white-space:nowrap}.table th{color:#718096;background:#fafbfd}.pill{display:inline-block;background:#fff3d9;color:#86631f;border-radius:20px;padding:6px 10px}.pill.ok{background:#e8f7ee;color:#237447}.pill.bad{background:#fff0ef;color:#a33}.empty{padding:18px;background:#fafbfd;border-radius:11px;color:#718096}.section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.logout{display:inline}.logout button{font:inherit}@media(max-width:800px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:440px){.stats{grid-template-columns:1fr 1fr}.stat{padding:13px}.stat strong{font-size:18px}.panel{padding:15px}}
+</style></head><body><main class="wrap"><div class="top"><div class="brand">GLOBAL DIGITAL <span>SHOP</span></div><div class="actions"><a class="action dark" href="/">المتجر</a><a class="action" href="/cart">السلة</a><form class="logout" method="post" action="/logout"><input type="hidden" name="_csrf_token" value="{{csrf_token_value}}"><button class="action" type="submit">تسجيل الخروج</button></form></div></div>
+<section class="panel"><h1>مرحباً، {{customer.full_name}}</h1><p class="muted">{{customer.email}} · عضو منذ {{customer.created_at}}</p><p class="muted">هذه الصفحة تعرض نشاط حسابك وعمليات الدفع المرتبطة بطلباتك. محفظة GDS هي سجل مالي للمتجر وليست رصيداً شخصياً قابلاً للسحب أو التحويل.</p></section>
+<section class="stats"><div class="stat"><small>إجمالي الطلبات</small><strong>{{stats.order_count}}</strong></div><div class="stat"><small>طلبات قيد المعالجة</small><strong>{{stats.pending_count}}</strong></div><div class="stat"><small>مدفوعات مؤكدة — DZD</small><strong>{{stats.paid_dzd}}</strong></div><div class="stat"><small>مدفوعات مؤكدة — USD</small><strong>{{stats.paid_usd}}</strong></div></section>
+<section class="panel"><div class="section-head"><h2>طلباتي</h2><a href="/" class="action">تصفح المنتجات</a></div>{% if orders %}<div class="table-wrap"><table class="table"><tr><th>رقم الطلب</th><th>المنتج</th><th>المبلغ</th><th>حالة الطلب</th><th>حالة الدفع</th><th>التاريخ</th></tr>{% for o in orders %}<tr><td>#{{o.id}}</td><td>{{o.product}}</td><td>{{o.total_amount or '—'}} {{o.currency}}</td><td><span class="pill">{{o.status}}</span></td><td>{{o.payment_status}}</td><td>{{o.created_at}}</td></tr>{% endfor %}</table></div>{% else %}<div class="empty">لا توجد طلبات مرتبطة بهذا الحساب بعد. ابدأ التسوق الآن.</div>{% endif %}</section>
+<section class="panel"><div class="section-head"><h2>سجل المدفوعات المؤكدة</h2><span class="muted">تظهر هنا العمليات التي تحققت منها الإدارة فقط.</span></div>{% if payments %}<div class="table-wrap"><table class="table"><tr><th>رقم العملية</th><th>رقم الطلب</th><th>المبلغ</th><th>الوسيلة</th><th>مرجع الدفع</th><th>تاريخ التأكيد</th></tr>{% for p in payments %}<tr><td>#{{p.id}}</td><td>#{{p.order_id}}</td><td>{{p.amount}} {{p.currency}}</td><td>{{p.payment_method or '—'}}</td><td>{{p.payment_reference or '—'}}</td><td>{{p.verified_at or p.created_at}}</td></tr>{% endfor %}</table></div>{% else %}<div class="empty">لا توجد مدفوعات مؤكدة مرتبطة بطلبات هذا الحساب حتى الآن.</div>{% endif %}</section>
+<section class="panel"><div class="section-head"><h2>طلبات شحن المحفظة</h2><a href="/wallet/deposit" class="action">طلب شحن جديد</a></div>{% if deposits %}<div class="table-wrap"><table class="table"><tr><th>رقم الطلب</th><th>الوسيلة</th><th>المبلغ</th><th>الحالة</th><th>مرجع العميل</th><th>ملاحظات الإدارة</th><th>التاريخ</th></tr>{% for d in deposits %}<tr><td>#{{d.id}}</td><td>{{d.provider}}</td><td>{{d.amount}} {{d.currency}}</td><td>{% if d.status=='approved' %}<span class="pill ok">معتمد</span>{% elif d.status=='rejected' %}<span class="pill bad">مرفوض</span>{% else %}<span class="pill">قيد المراجعة</span>{% endif %}</td><td>{{d.customer_reference or '—'}}</td><td>{{d.admin_note or '—'}}</td><td>{{d.created_at}}</td></tr>{% endfor %}</table></div>{% else %}<div class="empty">لا توجد طلبات شحن مرتبطة بحسابك. يمكنك إرسال طلب شحن عند الحاجة.</div>{% endif %}<p class="muted">لا تتم إضافة أي مبلغ بمجرد إرسال الطلب. تعتمد الإدارة الطلب بعد التحقق من وصول الأموال فعلياً إلى حساب المتجر.</p></section>
+<section class="panel"><div class="actions"><a class="action dark" href="/wallet/deposit">شحن المحفظة</a><a class="action" href="/cart">سلة المشتريات</a></div></section></main></body></html>"""
+
 
 def _ensure_csrf():
     if not session.get("_csrf_token"):
@@ -1556,9 +1567,56 @@ def customer_account():
             if not customer:
                 session.clear()
                 return redirect("/login")
-            cur.execute("SELECT id,product,total_amount,currency,status,payment_status,created_at FROM orders WHERE customer_account_id=%s ORDER BY created_at DESC LIMIT 100", (account_id,))
+
+            cur.execute("""
+                SELECT id,product,total_amount,currency,status,payment_status,created_at
+                FROM orders WHERE customer_account_id=%s
+                ORDER BY created_at DESC LIMIT 100
+            """, (account_id,))
             orders = cur.fetchall()
-        return render_template_string(ACCOUNT_HTML, customer=customer, orders=orders, csrf_token_value=session.get("_csrf_token", ""))
+
+            cur.execute("""
+                SELECT COUNT(*) AS order_count,
+                       COUNT(*) FILTER (WHERE LOWER(COALESCE(status,'')) IN
+                           ('جديد','قيد المعالجة','قيد التنفيذ','processing','pending')) AS pending_count
+                FROM orders WHERE customer_account_id=%s
+            """, (account_id,))
+            stats = cur.fetchone() or {"order_count": 0, "pending_count": 0}
+
+            cur.execute("""
+                SELECT COALESCE(SUM(pt.amount) FILTER (WHERE pt.currency='DZD'),0) AS paid_dzd,
+                       COALESCE(SUM(pt.amount) FILTER (WHERE pt.currency='USD'),0) AS paid_usd
+                FROM payment_transactions pt
+                JOIN orders o ON o.id=pt.order_id
+                WHERE o.customer_account_id=%s AND pt.verified=TRUE
+            """, (account_id,))
+            totals = cur.fetchone() or {}
+            stats["paid_dzd"] = totals.get("paid_dzd") or 0
+            stats["paid_usd"] = totals.get("paid_usd") or 0
+
+            cur.execute("""
+                SELECT pt.id,pt.order_id,pt.amount,pt.currency,pt.payment_method,
+                       pt.payment_reference,pt.created_at,pt.verified_at
+                FROM payment_transactions pt
+                JOIN orders o ON o.id=pt.order_id
+                WHERE o.customer_account_id=%s AND pt.verified=TRUE
+                ORDER BY COALESCE(pt.verified_at,pt.created_at) DESC LIMIT 100
+            """, (account_id,))
+            payments = cur.fetchall()
+
+            cur.execute("""
+                SELECT id,provider,currency,amount,customer_reference,status,admin_note,created_at
+                FROM wallet_deposit_requests
+                WHERE customer_account_id=%s
+                ORDER BY created_at DESC LIMIT 100
+            """, (account_id,))
+            deposits = cur.fetchall()
+
+        return render_template_string(
+            ACCOUNT_HTML, customer=customer, orders=orders, stats=stats,
+            payments=payments, deposits=deposits,
+            csrf_token_value=session.get("_csrf_token", "")
+        )
     finally:
         con.close()
 
@@ -3526,7 +3584,7 @@ html{scroll-behavior:smooth}body{font-family:Arial,"Segoe UI",sans-serif!importa
 <div class="box"><p><a href="/" style="color:#8a6a2b;text-decoration:none">← العودة إلى المتجر</a></p><h2>Global Digital Shop</h2><h3>طلب شحن المحفظة</h3>
 <p class="hint">أرسل طلباً فقط بعد تنفيذ الدفع إلى حساب المتجر. لا يتم إضافة الرصيد تلقائياً؛ ستراجعه الإدارة بعد التحقق من وصول الأموال.</p>
 <form method="post">""" + csrf_input() + r"""
-<label>Telegram ID</label><input name="customer_id" inputmode="numeric" maxlength="40" required placeholder="رقم حسابك في Telegram">
+{% if session.get('customer_account_id') %}<p class="hint">تم تسجيل طلب الشحن من حسابك في المتجر.</p><label>Telegram ID (اختياري)</label><input name="customer_id" inputmode="numeric" maxlength="40" placeholder="إذا كان لديك حساب Telegram أدخل رقمه">{% else %}<label>Telegram ID</label><input name="customer_id" inputmode="numeric" maxlength="40" required placeholder="رقم حسابك في Telegram">{% endif %}
 <label>طريقة الدفع</label><select name="provider" required><option value="PayPal">PayPal — USD</option><option value="BaridiMob">BaridiMob — DZD</option></select>
 <label>المبلغ</label><input name="amount" type="number" min="0.01" max="10000000" step="0.01" required>
 <label>مرجع الدفع أو ملاحظة (اختياري)</label><input name="customer_reference" maxlength="180" placeholder="لا تضع كلمة مرور أو رمز تحقق">
@@ -3539,11 +3597,17 @@ def wallet_deposit_request():
     if request.method == "GET":
         return render_template_string(WALLET_DEPOSIT_HTML)
     customer_id = request.form.get("customer_id", "").strip()
+    account_id = session.get("customer_account_id")
     provider = request.form.get("provider", "").strip()
     reference = request.form.get("customer_reference", "").strip() or None
     try:
         amount = money(request.form.get("amount", ""))
-        if not customer_id or len(customer_id) > 40 or not customer_id.isdigit():
+        if customer_id:
+            if len(customer_id) > 40 or not customer_id.isdigit():
+                raise ValueError("أدخل Telegram ID صحيحاً بالأرقام فقط.")
+        elif account_id:
+            customer_id = f"web:{account_id}"
+        else:
             raise ValueError("أدخل Telegram ID صحيحاً بالأرقام فقط.")
         if provider not in MERCHANT_PAYMENT_PROVIDERS or amount <= 0:
             raise ValueError("بيانات طلب الشحن غير صحيحة.")
@@ -3553,9 +3617,9 @@ def wallet_deposit_request():
             with con.cursor() as cur:
                 cur.execute("""
                     INSERT INTO wallet_deposit_requests
-                    (customer_id,provider,currency,amount,customer_reference)
-                    VALUES(%s,%s,%s,%s,%s) RETURNING id
-                """, (customer_id, provider, currency, amount, reference))
+                    (customer_id,customer_account_id,provider,currency,amount,customer_reference)
+                    VALUES(%s,%s,%s,%s,%s,%s) RETURNING id
+                """, (customer_id, account_id, provider, currency, amount, reference))
                 request_id = cur.fetchone()["id"]
             con.commit()
         finally:
