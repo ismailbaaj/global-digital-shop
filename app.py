@@ -43,24 +43,6 @@ app.config.update(
     MAX_CONTENT_LENGTH=2 * 1024 * 1024,
 )
 
-
-@app.after_request
-def add_security_headers(response):
-    """Apply baseline browser protections without breaking inline app templates."""
-    response.headers.setdefault("X-Content-Type-Options", "nosniff")
-    response.headers.setdefault("X-Frame-Options", "DENY")
-    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-    if app.config.get("SESSION_COOKIE_SECURE"):
-        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
-    if request.endpoint and (
-        request.endpoint.startswith("admin_")
-        or request.endpoint in {"customer_account", "wallet_deposit_request", "customer_login", "customer_register"}
-    ):
-        response.headers.setdefault("Cache-Control", "no-store, private")
-        response.headers.setdefault("Pragma", "no-cache")
-    return response
-
 # OAuth sign-in (providers remain hidden until their credentials are configured).
 OAUTH_BASE_URL = os.getenv("OAUTH_REDIRECT_BASE_URL", "https://global-digital-shop.onrender.com").rstrip("/")
 GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "").strip()
@@ -379,14 +361,6 @@ def init_db():
             cur.execute("""
                 CREATE INDEX IF NOT EXISTS idx_wallet_deposit_status_date
                 ON wallet_deposit_requests(status, created_at DESC)
-            """)
-            cur.execute("""
-                CREATE INDEX IF NOT EXISTS idx_wallet_deposit_customer_date
-                ON wallet_deposit_requests(customer_id, created_at DESC)
-            """)
-            cur.execute("""
-                CREATE INDEX IF NOT EXISTS idx_wallet_deposit_account_date
-                ON wallet_deposit_requests(customer_account_id, created_at DESC)
             """)
 
             cur.execute("""
@@ -1219,25 +1193,20 @@ def handle_admin(chat_id, message):
                         UPDATE orders
                         SET status = %s
                         WHERE id = %s
-                          AND status NOT IN ('مكتمل','مرفوض')
-                          AND (%s <> 'قيد المعالجة' OR status <> 'قيد المعالجة')
                         RETURNING user_id
-                    """, (status, order_id, status))
+                    """, (status, order_id))
 
                     row = cur.fetchone()
                     con.commit()
 
                     if row:
-                        # Website orders use internal web IDs, not Telegram chat IDs.
-                        customer_id = str(row["user_id"] or "")
-                        if customer_id and not customer_id.startswith(("web:", "webaccount:")):
-                            send(
-                                customer_id,
-                                f"تم تحديث طلبك رقم {order_id}: {status}"
-                            )
-                        send(chat_id, f"✅ تم تحديث الطلب #{order_id} إلى: {status}")
+                        send(
+                            row["user_id"],
+                            f"تم تحديث طلبك رقم {order_id}: {status}"
+                        )
+                        send(chat_id, f"✅ تم تحديث الطلب إلى: {status}")
                     else:
-                        send(chat_id, "الطلب غير موجود أو أن حالته نهائية ولا يمكن تغييرها بهذا الأمر.")
+                        send(chat_id, "رقم الطلب غير موجود.")
 
                 except ValueError:
                     send(chat_id, "رقم الطلب غير صحيح.")
@@ -1281,9 +1250,10 @@ STOREFRONT_HTML = """<!doctype html>
 :root{--gds-ink:#17243a;--gds-navy:#101b31;--gds-gold:#d9b35f;--gds-muted:#718096;--gds-line:#e7edf4;--gds-bg:#f5f7fb;--gds-shadow:0 12px 34px rgba(16,27,49,.07)}
 html{scroll-behavior:smooth}body{font-family:Arial,"Segoe UI",sans-serif!important}a{transition:color .18s,border-color .18s,background .18s}input,select,textarea{font:inherit;max-width:100%;outline:none;transition:border-color .18s,box-shadow .18s}input:focus,select:focus,textarea:focus{border-color:#c8a65b!important;box-shadow:0 0 0 3px #d9b35f22}button{cursor:pointer;transition:transform .18s,filter .18s,box-shadow .18s}button:hover{filter:brightness(1.04);transform:translateY(-1px)}table tr:hover td{background:#fbfcfe}th{font-weight:700!important}</style></head>
 <body>
-<header class="top"><div class="nav"><div class="brand"><div class="brandmark">G</div><div>GLOBAL DIGITAL <span>SHOP</span></div></div><nav class="navlinks"><a href="#products">تصفح المنتجات</a><a href="#why-gds">لماذا GDS؟</a><a href="/cart">🛒 السلة ({{cart_count}})</a>{% if customer_name %}<a href="/account">حسابي · {{customer_name}}</a><form method="post" action="/logout" style="display:inline">""" + csrf_input() + """<button type="submit" style="border:0;background:transparent;color:#e5ebf4;padding:10px 13px;border-radius:10px">خروج</button></form>{% else %}<a href="/login">دخول</a><a href="/register">إنشاء حساب</a>{% endif %}<a class="wallet-link" href="/wallet/deposit">💳 شحن المحفظة</a></nav></div>
+<header class="top"><div class="nav"><div class="brand"><div class="brandmark">G</div><div>GLOBAL DIGITAL <span>SHOP</span></div></div><nav class="navlinks"><a href="#products">تصفح المنتجات</a><a href="#why-gds">لماذا GDS؟</a><a href="/cart">🛒 السلة ({{cart_count}})</a>{% if customer_name %}<a href="/account">حسابي · {{customer_name}}</a><form method="post" action="/logout" style="display:inline"><input type="hidden" name="_csrf_token" value="{{csrf_token_value}}"><button type="submit" style="border:0;background:transparent;color:#e5ebf4;padding:10px 13px;border-radius:10px">خروج</button></form>{% else %}<a href="/login">دخول</a><a href="/register">إنشاء حساب</a>{% endif %}<a class="wallet-link" href="/wallet/deposit">💳 شحن المحفظة</a></nav></div>
 <div class="hero"><small>YOUR DIGITAL WORLD · GDS</small><h1>حلولك الرقمية، أصبحت أقرب.</h1><p>اكتشف اشتراكات وخدمات ومنتجات رقمية مختارة بعناية. تصفّح بسهولة، أنشئ طلبك، وتابع حالة الشراء من مكان واحد.</p><div class="hero-note"><span>✦ منتجات وخدمات رقمية</span><span>⌁ متابعة الطلبات</span><span>✓ مراجعة آمنة للمدفوعات</span></div></div></header>
 <main class="wrap"><div class="catalog-head" id="products"><div><h2>اكتشف المنتجات</h2><p>اختر القسم المناسب وتعرّف على المنتجات المتاحة.</p></div><span class="count">{{products|length}} منتج متاح</span></div>
+<form method="get" action="/" style="display:flex;gap:9px;margin:0 0 13px;max-width:620px;flex-wrap:wrap"><input name="q" value="{{search_query}}" placeholder="ابحث عن منتج أو خدمة..." aria-label="البحث عن المنتجات" style="flex:1;min-width:190px;padding:12px 14px;border:1px solid var(--line);border-radius:11px;background:#fff"><input type="hidden" name="category" value="{{selected}}"><button class="btn" type="submit">بحث</button>{% if search_query %}<a class="btn" href="{% if selected %}/category/{{selected|urlencode}}{% else %}/{% endif %}">مسح البحث</a>{% endif %}</form>
 <div class="filters"><a class="{% if not selected %}on{% endif %}" href="/">الكل</a>{% for c in categories %}<a class="{% if selected==c %}on{% endif %}" href="/category/{{ c|urlencode }}">{{c}}</a>{% endfor %}</div>
 <section class="grid">{% for p in products %}<article class="card">{% if p.image_url and p.image_url.startswith('https://') %}<img src="{{p.image_url}}" alt="{{p.name}}" loading="lazy" style="width:100%;height:155px;object-fit:cover;border-radius:12px;margin-bottom:13px;background:#eef1f5">{% else %}<div style="height:95px;border-radius:12px;background:linear-gradient(135deg,#14243d,#345276);display:grid;place-items:center;color:#e6c77f;font-size:34px;margin-bottom:13px">✦</div>{% endif %}<span class="tag">{{p.category}}</span><h3>{{p.name}}</h3><div class="desc">{{p.description or 'منتج رقمي متاح للطلب من متجر GDS.'}}</div><div class="price">{{p.price}} <small>{{p.currency or 'DZD'}}</small></div><a class="btn" href="/product/{{p.id}}">عرض التفاصيل والطلب <span>←</span></a></article>{% else %}<div class="empty">لا توجد منتجات منشورة حالياً.<br>نعمل على إضافة المنتجات قريباً.</div>{% endfor %}</section>
 <section class="trust" id="why-gds"><div><i>⌕</i><span><b>تجربة بسيطة</b><small>تصفح واضح وخطوات طلب سهلة.</small></span></div><div><i>✓</i><span><b>مراجعة آمنة للدفع</b><small>لا يتم اعتماد الدفع قبل التحقق الفعلي.</small></span></div><div><i>↗</i><span><b>متابعة الطلب</b><small>تابع حالة طلبك وتسليمك بسهولة.</small></span></div></section>
@@ -1299,65 +1269,47 @@ ORDER_HTML = """<!doctype html><html lang="ar" dir="rtl"><head><meta charset="ut
 :root{--gds-ink:#17243a;--gds-navy:#101b31;--gds-gold:#d9b35f;--gds-muted:#718096;--gds-line:#e7edf4;--gds-bg:#f5f7fb;--gds-shadow:0 12px 34px rgba(16,27,49,.07)}
 html{scroll-behavior:smooth}body{font-family:Arial,"Segoe UI",sans-serif!important}a{transition:color .18s,border-color .18s,background .18s}input,select,textarea{font:inherit;max-width:100%;outline:none;transition:border-color .18s,box-shadow .18s}input:focus,select:focus,textarea:focus{border-color:#c8a65b!important;box-shadow:0 0 0 3px #d9b35f22}button{cursor:pointer;transition:transform .18s,filter .18s,box-shadow .18s}button:hover{filter:brightness(1.04);transform:translateY(-1px)}table tr:hover td{background:#fbfcfe}th{font-weight:700!important}</style></head><body><main class="box"><h1>تم تسجيل طلبك بنجاح</h1><div class="pill">رقم الطلب #{{o.id}}</div><h2>{{o.product}}</h2><p>المبلغ المطلوب: <b>{{o.total_amount}} {{o.currency}}</b></p><p>حالة الطلب: <b>{{o.status}}</b></p><p>حالة الدفع: <b>{{o.payment_status}}</b></p><p class="muted">وسيلة الدفع المختارة: {{o.customer_payment_method or 'غير محددة'}}.<br>سيتم التواصل معك عبر بيانات الاتصال التي أدخلتها لتزويدك بتعليمات الدفع. لا ترسل أي كلمة مرور أو رمز تحقق. لا تعتبر صورة الإيصال دليلاً على استلام المتجر للأموال؛ يتم اعتماد الدفع بعد التحقق من الحساب المستلم.</p>{% if o.delivery_content %}<section style="background:#eef8f1;border:1px solid #cfe8d6;padding:16px;border-radius:12px;margin-top:18px"><h3>🎉 بيانات التسليم</h3><p style="white-space:pre-wrap;line-height:1.9">{{o.delivery_content}}</p></section>{% endif %}<p class="muted">احتفظ بهذا الرابط لمتابعة طلبك لاحقاً.</p><a class="btn" href="/">العودة إلى المتجر</a></main></body></html>"""
 
-@app.route("/")
-def storefront():
-    category = request.args.get("category", "").strip()
+def _render_storefront(category=""):
+    category = (category or "").strip()
+    search_query = request.args.get("q", "").strip()[:100]
     con = db()
     try:
         with con.cursor() as cur:
             cur.execute("SELECT DISTINCT category FROM products WHERE active=TRUE ORDER BY category")
             categories = [r["category"] for r in cur.fetchall()]
-            if category and category in categories:
-                cur.execute("SELECT id,name,category,price,currency,description,image_url FROM products WHERE active=TRUE AND category=%s ORDER BY id DESC", (category,))
-            else:
-                category = ""
-                cur.execute("SELECT id,name,category,price,currency,description,image_url FROM products WHERE active=TRUE ORDER BY id DESC")
-            products = cur.fetchall()
-        return render_template_string(STOREFRONT_HTML, products=products, categories=categories, selected=category, year=datetime.now().year, cart_count=sum(int(v) for v in session.get("gds_cart", {}).values()), customer_name=session.get("customer_name"))
-    finally:
-        con.close()
-
-
-@app.route("/category/<path:category>")
-def storefront_category(category):
-    """Dedicated category landing page; category names remain database-driven."""
-    category = (category or "").strip()
-    if not category or len(category) > 120:
-        abort(404)
-
-    con = db()
-    try:
-        with con.cursor() as cur:
-            cur.execute(
-                "SELECT DISTINCT category FROM products WHERE active=TRUE ORDER BY category"
-            )
-            categories = [row["category"] for row in cur.fetchall()]
-            if category not in categories:
+            if category and category not in categories:
                 abort(404)
-
-            cur.execute("""
-                SELECT id,name,category,price,currency,description,image_url
-                FROM products
-                WHERE active=TRUE AND category=%s
-                ORDER BY id DESC
-            """, (category,))
+            sql = "SELECT id,name,category,price,currency,description,image_url FROM products WHERE active=TRUE"
+            params = []
+            if category:
+                sql += " AND category=%s"
+                params.append(category)
+            if search_query:
+                sql += " AND (name ILIKE %s OR COALESCE(description,'') ILIKE %s)"
+                pattern = "%" + search_query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+                params.extend([pattern, pattern])
+            sql += " ORDER BY id DESC LIMIT 120"
+            cur.execute(sql, tuple(params))
             products = cur.fetchall()
-
         return render_template_string(
-            STOREFRONT_HTML,
-            products=products,
-            categories=categories,
-            selected=category,
+            STOREFRONT_HTML, products=products, categories=categories,
+            selected=category, search_query=search_query,
             year=datetime.now().year,
-            cart_count=sum(
-                int(v) for v in session.get("gds_cart", {}).values()
-                if str(v).isdigit()
-            ),
+            cart_count=sum(int(v) for v in session.get("gds_cart", {}).values()),
             customer_name=session.get("customer_name")
         )
     finally:
         con.close()
 
+
+@app.route("/")
+def storefront():
+    return _render_storefront(request.args.get("category", ""))
+
+
+@app.route("/category/<path:category>")
+def storefront_category(category):
+    return _render_storefront(category)
 
 @app.route("/product/<int:product_id>", methods=["GET", "POST"])
 def public_product(product_id):
@@ -2347,14 +2299,9 @@ def web_admin():
 
                 elif action == "accept_order":
                     order_id = valid_id(request.form.get("id"))
-                    cur.execute("""
-                        UPDATE orders SET status='قيد المعالجة'
-                        WHERE id=%s AND status NOT IN ('مكتمل','مرفوض','قيد المعالجة')
-                        RETURNING id,user_id
-                    """, (order_id,))
-                    accepted_order = cur.fetchone()
-                    if not accepted_order:
-                        return "الطلب غير موجود أو تمت معالجته مسبقاً.", 409
+                    cur.execute("""UPDATE orders SET status='قيد المعالجة' WHERE id=%s AND status NOT IN ('قيد المعالجة','مكتمل','مرفوض') RETURNING id""", (order_id,))
+                    if not cur.fetchone():
+                        return "الطلب غير موجود أو تمت معالجته/رفضه مسبقاً.", 409
 
                 elif action == "status":
 
@@ -2470,10 +2417,6 @@ def web_admin():
                     return "الإجراء غير معروف.", 400
 
                 con.commit()
-                if action == "accept_order" and accepted_order:
-                    customer_id = str(accepted_order.get("user_id") or "")
-                    if customer_id and not customer_id.startswith(("web:", "webaccount:")):
-                        send(customer_id, f"تم قبول طلبك رقم {order_id}. طلبك الآن قيد المعالجة.")
                 return redirect("/admin")
 
             cur.execute("SELECT * FROM products ORDER BY id DESC")
@@ -3777,58 +3720,25 @@ html{scroll-behavior:smooth}body{font-family:Arial,"Segoe UI",sans-serif!importa
 def wallet_deposit_request():
     if request.method == "GET":
         return render_template_string(WALLET_DEPOSIT_HTML)
-
     customer_id = request.form.get("customer_id", "").strip()
     account_id = session.get("customer_account_id")
     provider = request.form.get("provider", "").strip()
     reference = request.form.get("customer_reference", "").strip() or None
-
     try:
         amount = money(request.form.get("amount", ""))
-        if amount <= 0 or amount > Decimal("10000000.00"):
-            raise ValueError("المبلغ يجب أن يكون أكبر من صفر وألا يتجاوز 10,000,000.")
-        if reference and len(reference) > 180:
-            raise ValueError("مرجع الدفع يجب ألا يتجاوز 180 حرفاً.")
-
-        if account_id:
-            # A signed-in web customer is always linked to their own account wallet.
-            customer_id = f"web:{account_id}"
-        elif customer_id:
+        if customer_id:
             if len(customer_id) > 40 or not customer_id.isdigit():
                 raise ValueError("أدخل Telegram ID صحيحاً بالأرقام فقط.")
+        elif account_id:
+            customer_id = f"web:{account_id}"
         else:
-            raise ValueError("سجّل الدخول أو أدخل Telegram ID صحيحاً.")
-
-        if provider not in MERCHANT_PAYMENT_PROVIDERS:
-            raise ValueError("طريقة الدفع غير معتمدة.")
+            raise ValueError("أدخل Telegram ID صحيحاً بالأرقام فقط.")
+        if provider not in MERCHANT_PAYMENT_PROVIDERS or amount <= 0:
+            raise ValueError("بيانات طلب الشحن غير صحيحة.")
         currency = "USD" if provider == "PayPal" else "DZD"
-
         con = db()
         try:
             with con.cursor() as cur:
-                # Serialize per-customer requests and limit abuse without relying
-                # on in-memory counters that reset on Render restarts.
-                identity = f"account:{account_id}" if account_id else f"telegram:{customer_id}"
-                cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"gds-deposit-limit:{identity}",))
-                if account_id:
-                    cur.execute("""
-                        SELECT COUNT(*) AS request_count
-                        FROM wallet_deposit_requests
-                        WHERE customer_account_id=%s
-                          AND created_at >= CURRENT_TIMESTAMP - INTERVAL '24 hours'
-                    """, (account_id,))
-                else:
-                    cur.execute("""
-                        SELECT COUNT(*) AS request_count
-                        FROM wallet_deposit_requests
-                        WHERE customer_id=%s
-                          AND created_at >= CURRENT_TIMESTAMP - INTERVAL '24 hours'
-                    """, (customer_id,))
-                request_count = int(cur.fetchone()["request_count"] or 0)
-                if request_count >= 5:
-                    con.rollback()
-                    return "وصلت إلى الحد اليومي لطلبات الشحن (5 طلبات). حاول غداً أو تواصل مع الإدارة.", 429
-
                 cur.execute("""
                     INSERT INTO wallet_deposit_requests
                     (customer_id,customer_account_id,provider,currency,amount,customer_reference)
@@ -3838,16 +3748,11 @@ def wallet_deposit_request():
             con.commit()
         finally:
             con.close()
-
         return (f"<html lang='ar' dir='rtl'><meta charset='utf-8'><body style='font-family:Arial;padding:25px'>"
                 f"<h2>تم استلام طلب الشحن #{request_id}</h2><p>الحالة: قيد المراجعة.</p>"
-                "<p>لن يضاف الرصيد حتى تتحقق الإدارة من وصول المبلغ والعملة والمرجع فعلياً.</p>"
-                "<p><a href='/account'>العودة إلى حسابي</a> | <a href='/'>المتجر</a></p></body></html>")
+                "<p>لن يضاف الرصيد حتى تتحقق الإدارة من وصول الأموال فعلياً.</p></body></html>")
     except ValueError as exc:
         return f"<p dir='rtl'>{str(exc)}</p><a href='/wallet/deposit'>العودة</a>", 400
-    except Exception:
-        app.logger.exception("Wallet deposit request creation failed")
-        return "تعذر إرسال طلب الشحن حالياً. لم تتم إضافة أي رصيد؛ حاول لاحقاً.", 500
 
 
 WALLET_DEPOSITS_ADMIN_HTML = """<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -3857,7 +3762,7 @@ WALLET_DEPOSITS_ADMIN_HTML = """<!doctype html><html lang="ar" dir="rtl"><meta c
 html{scroll-behavior:smooth}body{font-family:Arial,"Segoe UI",sans-serif!important}a{transition:color .18s,border-color .18s,background .18s}input,select,textarea{font:inherit;max-width:100%;outline:none;transition:border-color .18s,box-shadow .18s}input:focus,select:focus,textarea:focus{border-color:#c8a65b!important;box-shadow:0 0 0 3px #d9b35f22}button{cursor:pointer;transition:transform .18s,filter .18s,box-shadow .18s}button:hover{filter:brightness(1.04);transform:translateY(-1px)}table tr:hover td{background:#fbfcfe}th{font-weight:700!important}</style>
 <div class="wrap"><h2>طلبات شحن المحفظة</h2><p><a href="/admin/wallet">محفظة المتجر</a> | <a href="/admin/wallet/deposits">طلبات الشحن</a> | <a href="/admin">لوحة الإدارة</a></p>
 {% for r in rows %}<div class="card"><h3>طلب #{{r.id}} — {{r.status_label}}</h3><p>العميل: {{r.customer_id}} | {{r.provider}} | {{r.amount}} {{r.currency}}{% if r.customer_account_id %} | مرتبط بمحفظة حساب العميل{% else %} | طلب غير مرتبط بحساب متجر{% endif %}</p><p>مرجع العميل: {{r.customer_reference or '—'}} | تاريخ الطلب: {{r.created_at}}</p>
-{% if r.status == 'pending' %}<form method="post">""" + csrf_input() + r"""<input type="hidden" name="request_id" value="{{r.id}}"><input type="hidden" name="action" value="approve"><p class="muted"><strong>قبل الاعتماد:</strong> طابق المبلغ والعملة والمرجع مع العملية الظاهرة في حساب PayPal أو BaridiMob، ولا تعتمد على صورة أو مرجع يرسله العميل وحده.</p><label>المرجع الذي تحققت منه فعلياً</label><input name="verified_reference" maxlength="180" required placeholder="مرجع العملية الظاهر في حسابك"><input name="admin_note" maxlength="500" placeholder="ملاحظة التحقق (اختياري)"><button type="submit">تأكيد وصول المال وإضافة الحركة</button></form>
+{% if r.status == 'pending' %}<form method="post">""" + csrf_input() + r"""<input type="hidden" name="request_id" value="{{r.id}}"><input type="hidden" name="action" value="approve"><label>المرجع الذي تحققت منه فعلياً</label><input name="verified_reference" maxlength="180" required placeholder="مرجع العملية الظاهر في حسابك"><input name="admin_note" maxlength="500" placeholder="ملاحظة التحقق (اختياري)"><button type="submit">تأكيد وصول المال وإضافة الحركة</button></form>
 <form method="post">""" + csrf_input() + r"""<input type="hidden" name="request_id" value="{{r.id}}"><input type="hidden" name="action" value="reject"><input name="admin_note" maxlength="500" placeholder="سبب الرفض"><button type="submit">رفض الطلب</button></form>{% else %}<p class="muted">تمت المراجعة: {{r.reviewed_at}} — {{r.admin_note or ''}} — مرجع التحقق: {{r.verified_reference or '—'}}</p>{% endif %}</div>{% else %}<div class="card">لا توجد طلبات شحن.</div>{% endfor %}</div></html>"""
 
 
