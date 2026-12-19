@@ -2255,11 +2255,11 @@ html{scroll-behavior:smooth}body{font-family:Arial,"Segoe UI",sans-serif!importa
  </tbody></table></div></section>
  <div class="sectionhead" id="store-categories"><div><h2>أقسام المتجر</h2><p>الأقسام التجارية المعتمدة في واجهة المتجر ونموذج إضافة المنتجات</p></div></div>
  <section class="panel" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px">
- {% for c in categories %}<a href="/category/{{c|urlencode}}" style="display:flex;justify-content:space-between;align-items:center;padding:13px 15px;border:1px solid #e7edf4;border-radius:12px;background:#fbfcfe"><strong>{{c}}</strong><span style="color:#9a7738">فتح القسم ←</span></a>{% endfor %}
+ <a href="/admin#store-categories" style="display:flex;justify-content:space-between;align-items:center;padding:13px 15px;border:1px solid #e7edf4;border-radius:12px;background:{% if not selected_category %}#fff8e8{% else %}#fbfcfe{% endif %}"><strong>كل الأقسام</strong><span style="color:#9a7738">عرض الكل ←</span></a>{% for c in categories %}<a href="/admin?category={{c|urlencode}}#products" style="display:flex;justify-content:space-between;align-items:center;padding:13px 15px;border:1px solid {% if selected_category==c %}#d9b35f{% else %}#e7edf4{% endif %};border-radius:12px;background:{% if selected_category==c %}#fff8e8{% else %}#fbfcfe{% endif %}"><strong>{{c}}</strong><span style="color:#9a7738">إدارة القسم ←</span></a>{% endfor %}
  </section>
  <div class="sectionhead" id="add-product"><div><h2>إضافة منتج جديد</h2><p>أضف منتجاً إلى كتالوج المتجر</p></div></div>
  <section class="panel formpanel"><form method="post" class="formrow">""" + csrf_input() + """<input type="hidden" name="action" value="add"><input name="name" placeholder="اسم المنتج" required><select name="category">{% for c in categories %}<option value="{{c}}">{{c}}</option>{% endfor %}</select><input name="price" type="number" min="0" step=".01" placeholder="السعر" required><select name="currency"><option value="DZD">DZD</option><option value="USD">USD</option></select><input name="description" placeholder="وصف مختصر للمنتج"><input name="image_url" type="url" placeholder="رابط صورة HTTPS (اختياري)"><input name="sku" placeholder="SKU (اختياري)"><input name="purchase_cost_dzd" type="number" min="0" step=".01" placeholder="تكلفة الشراء DZD"><input name="purchase_cost_usd" type="number" min="0" step=".01" placeholder="تكلفة الشراء USD"><input name="supplier_url" type="url" placeholder="رابط المورد HTTPS (مطلوب للنشر)"><select name="active"><option value="0" selected>مسودة غير منشورة</option><option value="1">نشر بعد التحقق</option></select><button class="gold" type="submit">+ إضافة المنتج</button></form></section>
- <div class="sectionhead" id="products"><div><h2>إدارة المنتجات</h2><p>تعديل بيانات المنتجات أو حذفها</p></div></div>
+ <div class="sectionhead" id="products"><div><h2>إدارة المنتجات{% if selected_category %} — {{selected_category}}{% endif %}</h2><p>{% if selected_category %}تعرض هذه القائمة منتجات القسم المحدد فقط. {% else %}جميع منتجات الكتالوج. {% endif %}تعديل بيانات المنتجات أو حذفها</p></div>{% if selected_category %}<a class="subtitle" href="/admin#store-categories">إلغاء التصفية ×</a>{% endif %}</div>
  <section class="panel">{% for p in products %}<div class="productrow"><div class="productmeta">المنتج رقم #{{p.id}} · {{p.currency or 'DZD'}} · {{p.sku or 'بدون SKU'}} · {{p.listing_status or ('منشور' if p.active else 'مسودة')}}</div><form method="post" class="editrow">""" + csrf_input() + """<input type="hidden" name="action" value="edit"><input type="hidden" name="id" value="{{p.id}}"><input name="name" value="{{p.name}}" required><select name="category">{% for c in categories %}<option value="{{c}}" {% if c==p.category %}selected{% endif %}>{{c}}</option>{% endfor %}</select><input name="price" type="number" min="0" step=".01" value="{{p.price}}" required><select name="currency"><option value="DZD" {% if p.currency=='DZD' %}selected{% endif %}>DZD</option><option value="USD" {% if p.currency=='USD' %}selected{% endif %}>USD</option></select><input name="description" value="{{p.description or ''}}" placeholder="وصف مختصر"><input name="image_url" type="url" value="{{p.image_url or ''}}" placeholder="رابط صورة HTTPS"><input name="sku" value="{{p.sku or ''}}" placeholder="SKU"><input name="purchase_cost_dzd" type="number" min="0" step=".01" value="{{p.purchase_cost_dzd or ''}}" placeholder="تكلفة الشراء DZD"><input name="purchase_cost_usd" type="number" min="0" step=".01" value="{{p.purchase_cost_usd or ''}}" placeholder="تكلفة الشراء USD"><input name="supplier_url" type="url" value="{{p.supplier_url or ''}}" placeholder="رابط المورد HTTPS"><select name="active"><option value="0" {% if not p.active %}selected{% endif %}>مسودة غير منشورة</option><option value="1" {% if p.active %}selected{% endif %}>منشور</option></select><button type="submit">حفظ التعديل</button></form><form method="post" class="deleteform" onsubmit="return confirm('هل تريد حذف هذا المنتج؟')">""" + csrf_input() + """<input type="hidden" name="action" value="delete"><input type="hidden" name="id" value="{{p.id}}"><button class="danger" type="submit">حذف المنتج</button></form></div>{% else %}<div class="empty">لا توجد منتجات مسجلة حالياً.</div>{% endfor %}</section>
  <div class="sectionhead" id="orders"><div><h2>إدارة الطلبات والمدفوعات</h2><p>تحديث حالة الطلب وتسجيل المدفوعات وإصدار الفواتير</p></div></div>
  <section class="panel">{% for o in orders %}<div class="ordercard"><div class="orderhead"><strong>طلب #{{o.id}} — {{o.product}}</strong><span class="pill">{{o.created_at}}</span></div><div class="muted">الزبون: {{o.username or 'بدون اسم'}} · Telegram ID: {{o.user_id}}<br>حالة الطلب: {{o.status}} · حالة الدفع: {{o.payment_status}}</div>
@@ -2462,7 +2462,13 @@ def web_admin():
                 con.commit()
                 return redirect("/admin")
 
-            cur.execute("SELECT * FROM products ORDER BY id DESC")
+            selected_category = (request.args.get("category", "") or "").strip()
+            if selected_category not in CATEGORIES:
+                selected_category = ""
+            if selected_category:
+                cur.execute("SELECT * FROM products WHERE category=%s ORDER BY id DESC", (selected_category,))
+            else:
+                cur.execute("SELECT * FROM products ORDER BY id DESC")
             products = cur.fetchall()
 
             cur.execute("""
@@ -2520,6 +2526,7 @@ def web_admin():
             products=products,
             orders=orders,
             categories=CATEGORIES,
+            selected_category=selected_category,
             methods=PAYMENT_METHODS,
             pc=pc,
             oc=oc,
