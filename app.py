@@ -5,6 +5,8 @@ import logging
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from datetime import date, datetime, timedelta
 from functools import wraps
+import jwt
+from authlib.integrations.flask_client import OAuth
 
 import psycopg2
 import requests
@@ -40,6 +42,39 @@ app.config.update(
     PERMANENT_SESSION_LIFETIME=timedelta(hours=12),
     MAX_CONTENT_LENGTH=2 * 1024 * 1024,
 )
+
+# OAuth sign-in (providers remain hidden until their credentials are configured).
+OAUTH_BASE_URL = os.getenv("OAUTH_REDIRECT_BASE_URL", "https://global-digital-shop.onrender.com").rstrip("/")
+GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "").strip()
+GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET", "").strip()
+APPLE_CLIENT_ID = os.getenv("APPLE_CLIENT_ID", "").strip()
+APPLE_TEAM_ID = os.getenv("APPLE_TEAM_ID", "").strip()
+APPLE_KEY_ID = os.getenv("APPLE_KEY_ID", "").strip()
+APPLE_PRIVATE_KEY = os.getenv("APPLE_PRIVATE_KEY", "").replace("\\n", "\n").strip()
+oauth = OAuth(app)
+if GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET:
+    oauth.register(
+        name="google",
+        client_id=GOOGLE_CLIENT_ID,
+        client_secret=GOOGLE_CLIENT_SECRET,
+        server_metadata_url="https://accounts.google.com/.well-known/openid-configuration",
+        client_kwargs={"scope": "openid email profile"},
+    )
+if APPLE_CLIENT_ID and APPLE_TEAM_ID and APPLE_KEY_ID and APPLE_PRIVATE_KEY:
+    try:
+        _apple_now = int(time.time())
+        _apple_client_secret = jwt.encode(
+            {"iss": APPLE_TEAM_ID, "iat": _apple_now, "exp": _apple_now + 60 * 60 * 24 * 150,
+             "aud": "https://appleid.apple.com", "sub": APPLE_CLIENT_ID},
+            APPLE_PRIVATE_KEY, algorithm="ES256", headers={"kid": APPLE_KEY_ID}
+        )
+        oauth.register(
+            name="apple", client_id=APPLE_CLIENT_ID, client_secret=_apple_client_secret,
+            server_metadata_url="https://appleid.apple.com/.well-known/openid-configuration",
+            client_kwargs={"scope": "openid email"},
+        )
+    except Exception:
+        app.logger.exception("Apple Sign-In configuration is invalid; Apple button disabled")
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 ADMIN_CHAT_ID = str(os.getenv("ADMIN_CHAT_ID", ""))
@@ -426,6 +461,19 @@ def init_db():
                 )
             """)
             cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_customer_accounts_email_lower ON customer_accounts(LOWER(email))")
+            # Additive OAuth identity mapping; one customer can link Google and Apple.
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS customer_oauth_identities (
+                    id BIGSERIAL PRIMARY KEY,
+                    customer_account_id BIGINT NOT NULL REFERENCES customer_accounts(id) ON DELETE CASCADE,
+                    provider TEXT NOT NULL CHECK (provider IN ('google','apple')),
+                    provider_subject TEXT NOT NULL,
+                    provider_email TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(provider, provider_subject)
+                )
+            """)
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_customer_oauth_account ON customer_oauth_identities(customer_account_id)")
             cur.execute("ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_account_id BIGINT REFERENCES customer_accounts(id) ON DELETE SET NULL")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_orders_customer_account ON orders(customer_account_id, created_at DESC)")
 
@@ -1276,16 +1324,16 @@ def public_order(order_id):
 # =====================================================
 
 AUTH_HTML = r"""<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{title}} | GDS</title><style>
-*{box-sizing:border-box}body{margin:0;background:linear-gradient(135deg,#0e1a30,#203b5e);font-family:Arial,"Segoe UI",sans-serif;color:#17243a;min-height:100vh;display:grid;place-items:center;padding:20px}.panel{width:min(100%,470px);background:#fff;border-radius:22px;padding:30px;box-shadow:0 24px 70px #0003}.logo{font-weight:900;color:#15233b;letter-spacing:1px}.logo span{color:#c69b43}h1{font-size:25px;margin:25px 0 8px}.muted{color:#748196;font-size:13px;line-height:1.8}.field{width:100%;padding:14px;margin:8px 0;border:1px solid #dce3ec;border-radius:11px;font:inherit}.btn{width:100%;border:0;border-radius:11px;padding:14px;background:linear-gradient(135deg,#f4d991,#d6aa4e);font-weight:800;margin-top:10px;cursor:pointer}.link{color:#96702c;text-decoration:none;font-weight:bold}.err{background:#fff0ef;color:#a33;padding:10px;border-radius:9px;font-size:13px}.back{display:block;margin-top:20px;color:#65748a;text-decoration:none;font-size:13px}
-</style></head><body><main class="panel"><div class="logo">GLOBAL DIGITAL <span>SHOP</span></div><h1>{{title}}</h1><p class="muted">{{subtitle}}</p>{% if error %}<div class="err">{{error}}</div>{% endif %}<form method="post">{{csrf|safe}}{% if mode=='register' %}<input class="field" name="full_name" placeholder="الاسم الكامل" maxlength="120" required>{% endif %}<input class="field" type="email" name="email" placeholder="البريد الإلكتروني" maxlength="180" autocomplete="email" required>{% if mode=='register' %}<input class="field" name="phone" placeholder="رقم الهاتف (اختياري)" maxlength="40">{% endif %}<input class="field" type="password" name="password" placeholder="كلمة المرور" minlength="10" autocomplete="{{'new-password' if mode=='register' else 'current-password'}}" required>{% if mode=='register' %}<input class="field" type="password" name="confirm_password" placeholder="تأكيد كلمة المرور" minlength="10" required>{% endif %}<button class="btn" type="submit">{{'إنشاء الحساب' if mode=='register' else 'تسجيل الدخول'}}</button></form><p class="muted">{% if mode=='register' %}لديك حساب؟ <a class="link" href="/login">سجّل الدخول</a>{% else %}ليس لديك حساب؟ <a class="link" href="/register">أنشئ حساباً جديداً</a>{% endif %}</p><a class="back" href="/">← العودة إلى المتجر</a></main></body></html>"""
+*{box-sizing:border-box}body{margin:0;background:linear-gradient(135deg,#0e1a30,#203b5e);font-family:Arial,"Segoe UI",sans-serif;color:#17243a;min-height:100vh;display:grid;place-items:center;padding:20px}.panel{width:min(100%,470px);background:#fff;border-radius:22px;padding:30px;box-shadow:0 24px 70px #0003}.logo{font-weight:900;color:#15233b;letter-spacing:1px}.logo span{color:#c69b43}h1{font-size:25px;margin:25px 0 8px}.muted{color:#748196;font-size:13px;line-height:1.8}.field{width:100%;padding:14px;margin:8px 0;border:1px solid #dce3ec;border-radius:11px;font:inherit}.btn{width:100%;border:0;border-radius:11px;padding:14px;background:linear-gradient(135deg,#f4d991,#d6aa4e);font-weight:800;margin-top:10px;cursor:pointer}.link{color:#96702c;text-decoration:none;font-weight:bold}.err{background:#fff0ef;color:#a33;padding:10px;border-radius:9px;font-size:13px}.back{display:block;margin-top:20px;color:#65748a;text-decoration:none;font-size:13px}.social{display:flex;flex-direction:column;gap:10px;margin:18px 0}.social a{display:block;text-align:center;text-decoration:none;border:1px solid #dce3ec;border-radius:11px;padding:13px;color:#17243a;font-weight:700;background:#fff}.social a.apple{background:#111;color:#fff;border-color:#111}.or{display:flex;align-items:center;gap:10px;color:#98a2b3;font-size:12px;margin:15px 0}.or:before,.or:after{content:"";height:1px;background:#e6ebf1;flex:1}
+</style></head><body><main class="panel"><div class="logo">GLOBAL DIGITAL <span>SHOP</span></div><h1>{{title}}</h1><p class="muted">{{subtitle}}</p>{% if error %}<div class="err">{{error}}</div>{% endif %}<form method="post"><input type="hidden" name="_csrf_token" value="{{csrf_token_value}}">{% if mode=='register' %}<input class="field" name="full_name" placeholder="الاسم الكامل" maxlength="120" required>{% endif %}<input class="field" type="email" name="email" placeholder="البريد الإلكتروني" maxlength="180" autocomplete="email" required>{% if mode=='register' %}<input class="field" name="phone" placeholder="رقم الهاتف (اختياري)" maxlength="40">{% endif %}<input class="field" type="password" name="password" placeholder="كلمة المرور" minlength="10" autocomplete="{{'new-password' if mode=='register' else 'current-password'}}" required>{% if mode=='register' %}<input class="field" type="password" name="confirm_password" placeholder="تأكيد كلمة المرور" minlength="10" required>{% endif %}<button class="btn" type="submit">{{'إنشاء الحساب' if mode=='register' else 'تسجيل الدخول'}}</button></form>{% if google_enabled or apple_enabled %}<div class="or">أو تابع باستخدام</div><div class="social">{% if google_enabled %}<a href="/auth/google">🌐 المتابعة باستخدام Google</a>{% endif %}{% if apple_enabled %}<a class="apple" href="/auth/apple"> المتابعة باستخدام Apple</a>{% endif %}</div>{% endif %}<p class="muted">{% if mode=='register' %}لديك حساب؟ <a class="link" href="/login">سجّل الدخول</a>{% else %}ليس لديك حساب؟ <a class="link" href="/register">أنشئ حساباً جديداً</a>{% endif %}</p><a class="back" href="/">← العودة إلى المتجر</a></main></body></html>"""
 
 CART_HTML = r"""<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>سلة المشتريات | GDS</title><style>
 *{box-sizing:border-box}body{margin:0;background:#f4f6fa;color:#17243a;font-family:Arial,"Segoe UI",sans-serif}.wrap{max-width:900px;margin:35px auto;padding:0 16px}.panel{background:#fff;border:1px solid #e5eaf1;border-radius:18px;padding:22px;margin:14px 0;box-shadow:0 10px 30px #13233b08}.row{display:flex;justify-content:space-between;align-items:center;gap:12px;border-bottom:1px solid #edf0f4;padding:15px 0}.field{width:100%;padding:13px;border:1px solid #dce3ec;border-radius:10px;margin:7px 0;font:inherit}.btn{border:0;border-radius:10px;padding:13px 18px;background:#d9b35f;color:#17243a;font-weight:bold;cursor:pointer}.danger{background:#fff0ef;color:#a33}.muted{color:#718096;font-size:13px;line-height:1.8}.total{font-size:23px;font-weight:900}.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:600px){.grid{grid-template-columns:1fr}.row{align-items:flex-start}}
-</style></head><body><main class="wrap"><a href="/">← متابعة التسوق</a><h1>سلة المشتريات 🛒</h1>{% if items %}<section class="panel">{% for item in items %}<div class="row"><div><b>{{item.name}}</b><div class="muted">{{item.category}} · {{item.price}} {{item.currency}}</div><div class="muted">الكمية: {{item.quantity}}</div></div><form method="post" action="/cart/remove/{{item.id}}">{{csrf|safe}}<button class="btn danger">إزالة</button></form></div>{% endfor %}<p class="muted">يتم إتمام الطلبات حسب العملة. لا يمكن جمع عملات مختلفة في عملية دفع واحدة.</p><div class="total">الإجمالي: {{total}} {{currency}}</div></section><section class="panel"><h2>بيانات إتمام الطلب</h2><form method="post" action="/checkout">{{csrf|safe}}<div class="grid"><input class="field" name="customer_name" placeholder="الاسم الكامل" maxlength="120" value="{{customer_name or ''}}" required><input class="field" name="customer_contact" placeholder="البريد الإلكتروني أو الهاتف" maxlength="180" value="{{customer_email or ''}}" required></div><select class="field" name="payment_method" required><option value="">اختر وسيلة الدفع</option>{% if currency=='USD' %}<option value="PayPal">PayPal — USD</option>{% else %}<option value="BaridiMob">BaridiMob — DZD</option>{% endif %}</select><button class="btn" type="submit">تأكيد الطلب</button></form><p class="muted">لن يتم اعتماد الدفع أو تسليم المنتجات إلا بعد التحقق الفعلي من وصول الأموال.</p></section>{% else %}<section class="panel"><h2>سلتك فارغة حالياً</h2><p class="muted">تصفح المنتجات وأضف ما تحتاجه إلى السلة.</p><a href="/">اكتشف المنتجات</a></section>{% endif %}</main></body></html>"""
+</style></head><body><main class="wrap"><a href="/">← متابعة التسوق</a><h1>سلة المشتريات 🛒</h1>{% if items %}<section class="panel">{% for item in items %}<div class="row"><div><b>{{item.name}}</b><div class="muted">{{item.category}} · {{item.price}} {{item.currency}}</div><div class="muted">الكمية: {{item.quantity}}</div></div><form method="post" action="/cart/remove/{{item.id}}"><input type="hidden" name="_csrf_token" value="{{csrf_token_value}}"><button class="btn danger">إزالة</button></form></div>{% endfor %}<p class="muted">يتم إتمام الطلبات حسب العملة. لا يمكن جمع عملات مختلفة في عملية دفع واحدة.</p><div class="total">الإجمالي: {{total}} {{currency}}</div></section><section class="panel"><h2>بيانات إتمام الطلب</h2><form method="post" action="/checkout"><input type="hidden" name="_csrf_token" value="{{csrf_token_value}}"><div class="grid"><input class="field" name="customer_name" placeholder="الاسم الكامل" maxlength="120" value="{{customer_name or ''}}" required><input class="field" name="customer_contact" placeholder="البريد الإلكتروني أو الهاتف" maxlength="180" value="{{customer_email or ''}}" required></div><select class="field" name="payment_method" required><option value="">اختر وسيلة الدفع</option>{% if currency=='USD' %}<option value="PayPal">PayPal — USD</option>{% else %}<option value="BaridiMob">BaridiMob — DZD</option>{% endif %}</select><button class="btn" type="submit">تأكيد الطلب</button></form><p class="muted">لن يتم اعتماد الدفع أو تسليم المنتجات إلا بعد التحقق الفعلي من وصول الأموال.</p></section>{% else %}<section class="panel"><h2>سلتك فارغة حالياً</h2><p class="muted">تصفح المنتجات وأضف ما تحتاجه إلى السلة.</p><a href="/">اكتشف المنتجات</a></section>{% endif %}</main></body></html>"""
 
 ACCOUNT_HTML = r"""<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>حسابي | GDS</title><style>
 *{box-sizing:border-box}body{margin:0;background:#f4f6fa;color:#17243a;font-family:Arial,"Segoe UI",sans-serif}.wrap{max-width:1050px;margin:32px auto;padding:0 16px}.panel{background:#fff;border:1px solid #e5eaf1;border-radius:17px;padding:20px;margin:14px 0;overflow:auto}.muted{color:#718096;font-size:13px}.table{width:100%;border-collapse:collapse;min-width:600px}.table td,.table th{text-align:right;padding:13px;border-bottom:1px solid #edf0f4;font-size:13px}.pill{background:#fff3d9;color:#86631f;border-radius:20px;padding:6px 10px}.btn{border:0;border-radius:9px;padding:11px 16px;background:#d9b35f;color:#17243a;font-weight:bold}
-</style></head><body><main class="wrap"><a href="/">← المتجر</a><h1>مرحباً، {{customer.full_name}}</h1><p class="muted">{{customer.email}} · عضو منذ {{customer.created_at}}</p><section class="panel"><h2>طلباتي</h2>{% if orders %}<table class="table"><tr><th>رقم الطلب</th><th>المنتج</th><th>المبلغ</th><th>حالة الطلب</th><th>حالة الدفع</th><th>التاريخ</th></tr>{% for o in orders %}<tr><td>#{{o.id}}</td><td>{{o.product}}</td><td>{{o.total_amount}} {{o.currency}}</td><td><span class="pill">{{o.status}}</span></td><td>{{o.payment_status}}</td><td>{{o.created_at}}</td></tr>{% endfor %}</table>{% else %}<p class="muted">لا توجد طلبات بعد. ابدأ التسوق الآن.</p>{% endif %}</section><section class="panel"><a href="/wallet/deposit">شحن المحفظة</a> · <a href="/cart">سلة المشتريات</a> · <form method="post" action="/logout" style="display:inline">{{csrf|safe}}<button class="btn">تسجيل الخروج</button></form></section></main></body></html>"""
+</style></head><body><main class="wrap"><a href="/">← المتجر</a><h1>مرحباً، {{customer.full_name}}</h1><p class="muted">{{customer.email}} · عضو منذ {{customer.created_at}}</p><section class="panel"><h2>طلباتي</h2>{% if orders %}<table class="table"><tr><th>رقم الطلب</th><th>المنتج</th><th>المبلغ</th><th>حالة الطلب</th><th>حالة الدفع</th><th>التاريخ</th></tr>{% for o in orders %}<tr><td>#{{o.id}}</td><td>{{o.product}}</td><td>{{o.total_amount}} {{o.currency}}</td><td><span class="pill">{{o.status}}</span></td><td>{{o.payment_status}}</td><td>{{o.created_at}}</td></tr>{% endfor %}</table>{% else %}<p class="muted">لا توجد طلبات بعد. ابدأ التسوق الآن.</p>{% endif %}</section><section class="panel"><a href="/wallet/deposit">شحن المحفظة</a> · <a href="/cart">سلة المشتريات</a> · <form method="post" action="/logout" style="display:inline"><input type="hidden" name="_csrf_token" value="{{csrf_token_value}}"><button class="btn">تسجيل الخروج</button></form></section></main></body></html>"""
 
 def _ensure_csrf():
     if not session.get("_csrf_token"):
@@ -1295,7 +1343,7 @@ def _ensure_csrf():
 def _auth_page(mode, error=None):
     _ensure_csrf()
     register = mode == "register"
-    return render_template_string(AUTH_HTML, mode=mode, title="إنشاء حساب جديد" if register else "تسجيل الدخول", subtitle="أنشئ حسابك لمتابعة مشترياتك وطلباتك من مكان واحد." if register else "سجّل الدخول للوصول إلى حسابك وطلباتك.", error=error, csrf=csrf_input())
+    return render_template_string(AUTH_HTML, mode=mode, title="إنشاء حساب جديد" if register else "تسجيل الدخول", subtitle="أنشئ حسابك لمتابعة مشترياتك وطلباتك من مكان واحد." if register else "سجّل الدخول للوصول إلى حسابك وطلباتك.", error=error, csrf_token_value=session.get("_csrf_token", ""), google_enabled=bool(GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET), apple_enabled=bool(APPLE_CLIENT_ID and APPLE_TEAM_ID and APPLE_KEY_ID and APPLE_PRIVATE_KEY))
 
 
 @app.route("/register", methods=["GET", "POST"])
@@ -1336,6 +1384,110 @@ def customer_register():
         return "تعذر إنشاء الحساب حالياً. حاول مرة أخرى.", 500
     finally:
         con.close()
+
+
+# =====================================================
+# GOOGLE / APPLE CUSTOMER SIGN-IN
+# =====================================================
+
+def _finish_oauth_customer(provider, claims):
+    email = str(claims.get("email") or "").strip().lower()[:180]
+    subject = str(claims.get("sub") or "").strip()
+    verified = claims.get("email_verified", False)
+    if isinstance(verified, str):
+        verified = verified.lower() == "true"
+    if not subject or not email or not verified or "@" not in email:
+        raise ValueError("تعذر التحقق من البريد الإلكتروني لدى مزود تسجيل الدخول.")
+
+    display_name = str(claims.get("name") or "").strip()[:120]
+    if not display_name:
+        display_name = email.split("@", 1)[0][:120] or "GDS Customer"
+
+    con = db()
+    try:
+        with con.cursor() as cur:
+            cur.execute("""
+                SELECT a.* FROM customer_oauth_identities i
+                JOIN customer_accounts a ON a.id=i.customer_account_id
+                WHERE i.provider=%s AND i.provider_subject=%s AND a.is_active=TRUE
+            """, (provider, subject))
+            account = cur.fetchone()
+
+            if not account:
+                # Link to an existing account only when the provider has verified this exact email.
+                cur.execute("SELECT * FROM customer_accounts WHERE LOWER(email)=LOWER(%s) AND is_active=TRUE", (email,))
+                account = cur.fetchone()
+                if not account:
+                    random_password = generate_password_hash(secrets.token_urlsafe(48))
+                    cur.execute("""
+                        INSERT INTO customer_accounts(full_name,email,password_hash)
+                        VALUES(%s,%s,%s) RETURNING *
+                    """, (display_name, email, random_password))
+                    account = cur.fetchone()
+                cur.execute("""
+                    INSERT INTO customer_oauth_identities(customer_account_id,provider,provider_subject,provider_email)
+                    VALUES(%s,%s,%s,%s)
+                    ON CONFLICT(provider,provider_subject) DO NOTHING
+                """, (account["id"], provider, subject, email))
+
+            cur.execute("UPDATE customer_accounts SET last_login_at=CURRENT_TIMESTAMP WHERE id=%s", (account["id"],))
+        con.commit()
+        saved_cart = session.get("gds_cart", {})
+        next_url = session.pop("oauth_next", "/account")
+        if not isinstance(next_url, str) or not next_url.startswith("/") or next_url.startswith("//"):
+            next_url = "/account"
+        session.clear()
+        if saved_cart:
+            session["gds_cart"] = saved_cart
+        session.permanent = True
+        session["customer_account_id"] = account["id"]
+        session["customer_name"] = account["full_name"]
+        session["customer_email"] = account["email"]
+        session["_csrf_token"] = secrets.token_urlsafe(32)
+        return redirect(next_url)
+    except Exception:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+
+
+@app.route("/auth/<provider>")
+def customer_oauth_start(provider):
+    if provider not in ("google", "apple"):
+        abort(404)
+    if provider == "google" and not (GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET):
+        return "تسجيل Google غير مفعّل بعد. أكمل إعداد مفاتيح Google في Render.", 503
+    if provider == "apple" and not (APPLE_CLIENT_ID and APPLE_TEAM_ID and APPLE_KEY_ID and APPLE_PRIVATE_KEY):
+        return "تسجيل Apple غير مفعّل بعد. أكمل إعداد مفاتيح Apple في Render.", 503
+    next_url = request.args.get("next", "/account")
+    if not next_url.startswith("/") or next_url.startswith("//"):
+        next_url = "/account"
+    session["oauth_next"] = next_url
+    nonce = secrets.token_urlsafe(24)
+    session[f"oauth_nonce_{provider}"] = nonce
+    redirect_uri = f"{OAUTH_BASE_URL}/auth/{provider}/callback"
+    return oauth.create_client(provider).authorize_redirect(redirect_uri, nonce=nonce)
+
+
+@app.route("/auth/<provider>/callback", methods=["GET"])
+def customer_oauth_callback(provider):
+    if provider not in ("google", "apple"):
+        abort(404)
+    nonce = session.pop(f"oauth_nonce_{provider}", None)
+    if not nonce:
+        return redirect("/login?oauth_error=state")
+    try:
+        client = oauth.create_client(provider)
+        token = client.authorize_access_token()
+        claims = client.parse_id_token(token, nonce=nonce)
+        return _finish_oauth_customer(provider, claims)
+    except ValueError as exc:
+        app.logger.warning("OAuth verification rejected (%s): %s", provider, exc)
+        return _auth_page("login", str(exc)), 400
+    except Exception:
+        app.logger.exception("Customer OAuth callback failed (%s)", provider)
+        return _auth_page("login", "تعذر إكمال تسجيل الدخول. تحقق من إعدادات المزود ثم حاول مجدداً."), 400
 
 
 CUSTOMER_LOGIN_FAILURES = {}
@@ -1406,7 +1558,7 @@ def customer_account():
                 return redirect("/login")
             cur.execute("SELECT id,product,total_amount,currency,status,payment_status,created_at FROM orders WHERE customer_account_id=%s ORDER BY created_at DESC LIMIT 100", (account_id,))
             orders = cur.fetchall()
-        return render_template_string(ACCOUNT_HTML, customer=customer, orders=orders, csrf=csrf_input())
+        return render_template_string(ACCOUNT_HTML, customer=customer, orders=orders, csrf_token_value=session.get("_csrf_token", ""))
     finally:
         con.close()
 
@@ -1436,7 +1588,7 @@ def customer_cart():
             currencies=set()
         currency=next(iter(currencies),"DZD")
         total=sum((x["line_total"] for x in items),Decimal("0.00"))
-        return render_template_string(CART_HTML,items=items,total=total,currency=currency,customer_name=session.get("customer_name"),customer_email=session.get("customer_email"),csrf=csrf_input())
+        return render_template_string(CART_HTML,items=items,total=total,currency=currency,customer_name=session.get("customer_name"),customer_email=session.get("customer_email"),csrf_token_value=session.get("_csrf_token", ""))
     finally:
         con.close()
 
