@@ -18,6 +18,11 @@ from flask import (
 from psycopg2.extras import RealDictCursor
 from werkzeug.security import generate_password_hash, check_password_hash
 
+# GDS PRO: البوت الاحترافي ولوحة الإدارة الموسّعة (ملفان جديدان بجانب app.py)
+import gds_bot
+import gds_panel
+import gds_reseller
+
 
 # =====================================================
 # CONFIGURATION
@@ -669,7 +674,8 @@ def csrf_protect():
     # Telegram and Cron use their own authentication.
     if request.endpoint in (
         "webhook",
-        "cron_subscription_reminders"
+        "cron_subscription_reminders",
+        "api_create_order"   # GDS: يوثَّق بمفتاح API وليس بالجلسة
     ):
         return
 
@@ -1270,7 +1276,7 @@ STOREFRONT_HTML = """<!doctype html>
 :root{--gds-ink:#17243a;--gds-navy:#101b31;--gds-gold:#d9b35f;--gds-muted:#718096;--gds-line:#e7edf4;--gds-bg:#f5f7fb;--gds-shadow:0 12px 34px rgba(16,27,49,.07)}
 html{scroll-behavior:smooth}body{font-family:Arial,"Segoe UI",sans-serif!important}a{transition:color .18s,border-color .18s,background .18s}input,select,textarea{font:inherit;max-width:100%;outline:none;transition:border-color .18s,box-shadow .18s}input:focus,select:focus,textarea:focus{border-color:#c8a65b!important;box-shadow:0 0 0 3px #d9b35f22}button{cursor:pointer;transition:transform .18s,filter .18s,box-shadow .18s}button:hover{filter:brightness(1.04);transform:translateY(-1px)}table tr:hover td{background:#fbfcfe}th{font-weight:700!important}</style></head>
 <body>
-<header class="top"><div class="nav"><div class="brand"><div class="brandmark">G</div><div>GLOBAL DIGITAL <span>SHOP</span></div></div><nav class="navlinks"><a href="#products">تصفح المنتجات</a><a href="#why-gds">لماذا GDS؟</a><a href="/cart">🛒 السلة ({{cart_count}})</a>{% if customer_name %}<a href="/account">حسابي · {{customer_name}}</a><form method="post" action="/logout" style="display:inline"><input type="hidden" name="_csrf_token" value="{{csrf_token_value}}"><button type="submit" style="border:0;background:transparent;color:#e5ebf4;padding:10px 13px;border-radius:10px">خروج</button></form>{% else %}<a href="/login">دخول</a><a href="/register">إنشاء حساب</a>{% endif %}<a class="wallet-link" href="/wallet/deposit">💳 شحن المحفظة</a></nav></div>
+<header class="top"><div class="nav"><div class="brand"><div class="brandmark">G</div><div>GLOBAL DIGITAL <span>SHOP</span></div></div><nav class="navlinks"><a href="#products">تصفح المنتجات</a><a href="#why-gds">لماذا GDS؟</a><a href="/cart">🛒 السلة ({{cart_count}})</a>{% if customer_name %}<a href="/client">لوحة الزبون</a><a href="/account">حسابي · {{customer_name}}</a><form method="post" action="/logout" style="display:inline"><input type="hidden" name="_csrf_token" value="{{csrf_token_value}}"><button type="submit" style="border:0;background:transparent;color:#e5ebf4;padding:10px 13px;border-radius:10px">خروج</button></form>{% else %}<a href="/login">دخول</a><a href="/register">إنشاء حساب</a>{% endif %}<a class="wallet-link" href="/wallet/deposit">💳 شحن المحفظة</a></nav></div>
 <div class="hero"><small>YOUR DIGITAL WORLD · GDS</small><h1>حلولك الرقمية، أصبحت أقرب.</h1><p>اكتشف اشتراكات وخدمات ومنتجات رقمية مختارة بعناية. تصفّح بسهولة، أنشئ طلبك، وتابع حالة الشراء من مكان واحد.</p><div class="hero-note"><span>✦ منتجات وخدمات رقمية</span><span>⌁ متابعة الطلبات</span><span>✓ مراجعة آمنة للمدفوعات</span></div></div></header>
 <main class="wrap"><div class="catalog-head" id="products"><div><h2>اكتشف المنتجات</h2><p>اختر القسم المناسب وتعرّف على المنتجات المتاحة.</p></div><span class="count">{{products|length}} منتج متاح</span></div>
 <form method="get" action="/" style="display:flex;gap:9px;margin:0 0 13px;max-width:620px;flex-wrap:wrap"><input name="q" value="{{search_query}}" placeholder="ابحث عن منتج أو خدمة..." aria-label="البحث عن المنتجات" style="flex:1;min-width:190px;padding:12px 14px;border:1px solid var(--line);border-radius:11px;background:#fff"><input type="hidden" name="category" value="{{selected}}"><button class="btn" type="submit">بحث</button>{% if search_query %}<a class="btn" href="{% if selected %}/category/{{selected|urlencode}}{% else %}/{% endif %}">مسح البحث</a>{% endif %}</form>
@@ -1635,7 +1641,7 @@ def customer_login():
         session["customer_name"] = account["full_name"]
         session["customer_email"] = account["email"]
         session["_csrf_token"] = secrets.token_urlsafe(32)
-        return redirect("/account")
+        return redirect("/client")
     except Exception:
         con.rollback()
         app.logger.exception("Customer login failed")
@@ -1970,6 +1976,10 @@ def webhook():
 
     try:
 
+        # GDS PRO: الواجهة الجديدة للزبائن والإدارة. تُرجع True إذا عالجت التحديث.
+        if gds_bot.handle_update(update):
+            return jsonify(ok=True)
+
         if "callback_query" in update:
 
             query = update["callback_query"]
@@ -2221,6 +2231,11 @@ html{scroll-behavior:smooth}body{font-family:Arial,"Segoe UI",sans-serif!importa
  <div class="navtitle">القائمة الرئيسية</div>
  <nav class="nav">
   <a class="active" href="/admin"><span class="ico">⌂</span>لوحة التحكم</a>
+  <a href="/admin/orders"><span class="ico">▤</span>إدارة الطلبات</a>
+  <a href="/admin/products"><span class="ico">▣</span>إدارة المنتجات</a>
+  <a href="/admin/bot"><span class="ico">✉</span>البوت والزبائن</a>
+  <a href="/admin/analytics"><span class="ico">◔</span>التحليلات</a>
+  <a href="/admin/settings"><span class="ico">⚙</span>الإعدادات</a>
   <a href="/admin/customers"><span class="ico">♙</span>الزبائن والطلبات</a>
   <a href="/admin/customer-accounts"><span class="ico">◎</span>حسابات المتجر</a>
   <a href="/admin/finance"><span class="ico">◈</span>المالية</a>
@@ -2283,6 +2298,7 @@ def web_admin():
             if request.method == "POST":
 
                 action = request.form.get("action")
+                notify_after = None  # GDS PRO: إشعار الزبون بعد نجاح الحفظ
 
                 if action in ("add", "edit"):
 
@@ -2345,6 +2361,7 @@ def web_admin():
                     cur.execute("""UPDATE orders SET status='قيد المعالجة' WHERE id=%s AND status NOT IN ('قيد المعالجة','مكتمل','مرفوض') RETURNING id""", (order_id,))
                     if not cur.fetchone():
                         return "الطلب غير موجود أو تمت معالجته/رفضه مسبقاً.", 409
+                    notify_after = (order_id, "قيد المعالجة")
 
                 elif action == "status":
 
@@ -2355,12 +2372,14 @@ def web_admin():
                     ]:
                         return "حالة الطلب غير صحيحة.", 400
 
+                    status_order_id = valid_id(request.form.get("id"))
                     cur.execute("""
                         UPDATE orders SET status=%s WHERE id=%s
                     """, (
                         status,
-                        valid_id(request.form.get("id"))
+                        status_order_id
                     ))
+                    notify_after = (status_order_id, status)
 
                 elif action == "set_order_total":
 
@@ -2460,6 +2479,8 @@ def web_admin():
                     return "الإجراء غير معروف.", 400
 
                 con.commit()
+                if notify_after:
+                    gds_bot.notify_order_status(*notify_after)
                 return redirect("/admin")
 
             selected_category = (request.args.get("category", "") or "").strip()
@@ -4089,7 +4110,36 @@ def admin_expenses():
 # Safe additive initialization.
 # No DROP TABLE or TRUNCATE statements are used.
 
+gds_bot.setup(
+    db=db,
+    money=money,
+    bot_token=BOT_TOKEN,
+    admin_chat_id=ADMIN_CHAT_ID,
+    base_url=OAUTH_BASE_URL,
+)
+gds_panel.install(
+    app,
+    db=db,
+    admin_page=admin_page,
+    money=money,
+    categories=CATEGORIES,
+    bot_token=BOT_TOKEN,
+    webhook_secret=WEBHOOK_SECRET,
+    admin_chat_id=ADMIN_CHAT_ID,
+)
+
+gds_reseller.install(
+    app,
+    db=db,
+    admin_page=admin_page,
+    money=money,
+    client_ip=client_ip,
+    base_url=OAUTH_BASE_URL,
+)
+
 init_db()
+gds_bot.init_tables()
+gds_reseller.init_tables()
 
 
 if __name__ == "__main__":
