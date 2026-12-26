@@ -716,7 +716,7 @@ def send(chat_id, message, keyboard=None):
 
     data = {
         "chat_id": str(chat_id),
-        "text": str(message)
+        "text": str(message).replace("*", "").replace("`", "")
     }
 
     if keyboard:
@@ -783,101 +783,262 @@ def main_menu():
     }
 
 
+
 # =====================================================
-# PRODUCTS
+# TELEGRAM CUSTOMER EXPERIENCE
 # =====================================================
+
+TG_PAGE_SIZE = 8
+TG_STORE_URL = "https://global-digital-shop.onrender.com"
+
+
+def tg_keyboard(rows):
+    return {"inline_keyboard": rows}
+
+
+def tg_back_menu():
+    return {"keyboard": [
+        [{"text": "🛍️ المنتجات"}, {"text": "📦 طلباتي"}],
+        [{"text": "💳 شحن المحفظة"}, {"text": "🌐 اللغة"}],
+        [{"text": "📞 التواصل"}]
+    ], "resize_keyboard": True, "is_persistent": True}
+
 
 def show_categories(chat_id):
-
-    keyboard = {
-        "inline_keyboard": [
-            [
-                {
-                    "text": category,
-                    "callback_data": f"cat:{index}"
-                }
-            ]
-            for index, category in enumerate(CATEGORIES)
-        ]
-    }
-
-    send(chat_id, "اختر القسم:", keyboard)
+    rows = []
+    for index, category in enumerate(CATEGORIES):
+        rows.append([{
+            "text": f"📂 {category}",
+            "callback_data": f"cat:{index}"
+        }])
+    rows.append([{"text": "🔎 البحث عن منتج", "callback_data": "search:hint"}])
+    send(
+        chat_id,
+        "🛍️ *متجر Global Digital Shop*\n\nاختر القسم الذي تريد تصفحه:",
+        tg_keyboard(rows)
+    )
 
 
-def show_products(chat_id, category):
-
+def show_products(chat_id, category, offset=0):
     con = db()
-
     try:
         with con.cursor() as cur:
             cur.execute("""
+                SELECT COUNT(*) AS total
+                FROM products
+                WHERE category = %s AND active = TRUE
+            """, (category,))
+            total = int((cur.fetchone() or {}).get("total") or 0)
+
+            cur.execute("""
                 SELECT id, name, price, currency
                 FROM products
-                WHERE category = %s AND active=TRUE
-                ORDER BY id
-            """, (category,))
-
+                WHERE category = %s AND active = TRUE
+                ORDER BY id DESC
+                LIMIT %s OFFSET %s
+            """, (category, TG_PAGE_SIZE, offset))
             products = cur.fetchall()
-
     finally:
         con.close()
 
     if not products:
-        send(chat_id, "لا توجد منتجات في هذا القسم حالياً.")
+        send(chat_id, f"لا توجد منتجات متاحة حالياً في قسم «{category}».")
         return
 
-    keyboard = {
-        "inline_keyboard": [
-            [
-                {
-                    "text": f"{p['name']} - {p['price']} {p.get('currency') or 'DZD'}",
-                    "callback_data": f"prod:{p['id']}"
-                }
-            ]
-            for p in products
-        ]
-    }
+    rows = []
+    for product in products:
+        price = product.get("price") or "حسب الطلب"
+        currency = product.get("currency") or "DZD"
+        rows.append([{
+            "text": f"{product['name']} · {price} {currency}",
+            "callback_data": f"prod:{product['id']}"
+        }])
 
-    send(chat_id, f"منتجات قسم {category}:", keyboard)
+    nav = []
+    if offset > 0:
+        nav.append({"text": "⬅️ السابق", "callback_data": f"pagecat:{CATEGORIES.index(category)}:{max(0, offset-TG_PAGE_SIZE)}"})
+    if offset + TG_PAGE_SIZE < total:
+        nav.append({"text": "التالي ➡️", "callback_data": f"pagecat:{CATEGORIES.index(category)}:{offset+TG_PAGE_SIZE}"})
+    if nav:
+        rows.append(nav)
+    rows.append([{"text": "↩️ الأقسام", "callback_data": "categories"}])
+
+    page = (offset // TG_PAGE_SIZE) + 1
+    pages = max(1, (total + TG_PAGE_SIZE - 1) // TG_PAGE_SIZE)
+    send(
+        chat_id,
+        f"📂 *{category}*\nالمنتجات المتاحة: {total}\nالصفحة {page} من {pages}\n\nاختر المنتج لعرض التفاصيل:",
+        tg_keyboard(rows)
+    )
 
 
 def show_product(chat_id, product_id):
-
     con = db()
-
     try:
         with con.cursor() as cur:
             cur.execute("""
                 SELECT *
                 FROM products
-                WHERE id = %s AND active=TRUE
+                WHERE id = %s AND active = TRUE
             """, (product_id,))
-
             product = cur.fetchone()
-
     finally:
         con.close()
 
     if not product:
-        send(chat_id, "المنتج غير موجود.")
+        send(chat_id, "عذراً، هذا المنتج غير متاح حالياً.")
         return
 
+    price = product.get("price") or "حسب الطلب"
+    currency = product.get("currency") or "DZD"
+    description = (product.get("description") or "").strip()
     message = (
-        f"🛍️ {product['name']}\n"
+        f"🛍️ *{product['name']}*\n\n"
         f"📂 القسم: {product['category']}\n"
-        f"💰 السعر: {product['price']} {product.get('currency') or 'DZD'}"
+        f"💰 السعر: *{price} {currency}*\n"
     )
+    if description:
+        message += f"\n📝 التفاصيل:\n{description[:1800]}\n"
+    message += "\nاضغط على «اطلب الآن» لتسجيل طلبك ومتابعته من البوت."
 
-    keyboard = {
-        "inline_keyboard": [[
-            {
-                "text": "✅ اطلب الآن",
-                "callback_data": f"order:{product_id}"
-            }
-        ]]
-    }
+    send(chat_id, message, tg_keyboard([
+        [{"text": "✅ اطلب الآن", "callback_data": f"order:{product_id}"}],
+        [{"text": "↩️ العودة للقسم", "callback_data": f"cat:{CATEGORIES.index(product['category'])}"}
+         if product["category"] in CATEGORIES else {"text": "↩️ الأقسام", "callback_data": "categories"}]
+    ]))
 
-    send(chat_id, message, keyboard)
+
+def show_customer_orders(chat_id, offset=0):
+    con = db()
+    try:
+        with con.cursor() as cur:
+            cur.execute("""
+                SELECT COUNT(*) AS total
+                FROM orders WHERE user_id = %s
+            """, (str(chat_id),))
+            total = int((cur.fetchone() or {}).get("total") or 0)
+            cur.execute("""
+                SELECT id, product, total_amount, verified_amount_paid,
+                       payment_status, status, currency, created_at
+                FROM orders
+                WHERE user_id = %s
+                ORDER BY id DESC
+                LIMIT %s OFFSET %s
+            """, (str(chat_id), TG_PAGE_SIZE, offset))
+            rows = cur.fetchall()
+    finally:
+        con.close()
+
+    if not rows:
+        send(chat_id, "📦 ليس لديك طلبات حتى الآن. ابدأ بتصفح المنتجات.", main_menu())
+        return
+
+    parts = ["📦 *طلباتي في Global Digital Shop*\n"]
+    for order in rows:
+        currency = order.get("currency") or "DZD"
+        total_amount = order.get("total_amount")
+        paid = order.get("verified_amount_paid") or 0
+        parts.append(
+            f"━━━━━━━━━━━━━━\n"
+            f"🧾 الطلب: *#{order['id']}*\n"
+            f"🛍️ المنتج: {order['product']}\n"
+            f"💰 الإجمالي: {total_amount if total_amount is not None else 'غير محدد'} {currency}\n"
+            f"💳 المدفوع المؤكد: {paid} {currency}\n"
+            f"📍 حالة الطلب: {order.get('status') or 'قيد المراجعة'}\n"
+            f"💵 حالة الدفع: {order.get('payment_status') or 'غير مدفوع'}"
+        )
+    rows_kb = []
+    nav = []
+    if offset > 0:
+        nav.append({"text": "⬅️ السابق", "callback_data": f"myorders:{max(0, offset-TG_PAGE_SIZE)}"})
+    if offset + TG_PAGE_SIZE < total:
+        nav.append({"text": "التالي ➡️", "callback_data": f"myorders:{offset+TG_PAGE_SIZE}"})
+    if nav:
+        rows_kb.append(nav)
+    rows_kb.append([{"text": "🛍️ تصفح المنتجات", "callback_data": "categories"}])
+    send(chat_id, "\n\n".join(parts), tg_keyboard(rows_kb))
+
+
+def show_admin_orders(chat_id):
+    if not is_admin(chat_id):
+        return
+    con = db()
+    try:
+        with con.cursor() as cur:
+            cur.execute("""
+                SELECT id, user_id, username, product, total_amount,
+                       payment_status, status, currency
+                FROM orders
+                ORDER BY id DESC
+                LIMIT 12
+            """)
+            rows = cur.fetchall()
+    finally:
+        con.close()
+
+    if not rows:
+        send(chat_id, "لا توجد طلبات مسجلة حالياً.", admin_menu())
+        return
+
+    out = ["📦 *آخر الطلبات — لوحة الإدارة*\n"]
+    kb = []
+    for order in rows:
+        out.append(
+            f"━━━━━━━━━━━━━━\n"
+            f"🧾 *#{order['id']}* · {order['product']}\n"
+            f"👤 {order.get('username') or 'عميل'} · ID `{order['user_id']}`\n"
+            f"💰 {order.get('total_amount') or '—'} {order.get('currency') or 'DZD'}\n"
+            f"💳 {order.get('payment_status') or 'غير مدفوع'} · "
+            f"📍 {order.get('status') or 'جديد'}"
+        )
+        kb.append([
+            {"text": f"✅ قبول #{order['id']}", "callback_data": f"adm:accept:{order['id']}"},
+            {"text": f"🏁 إكمال", "callback_data": f"adm:done:{order['id']}"},
+            {"text": f"⛔ رفض", "callback_data": f"adm:reject:{order['id']}"}
+        ])
+    kb.append([{"text": "↻ تحديث", "callback_data": "adm:orders"}])
+    send(chat_id, "\n\n".join(out), tg_keyboard(kb))
+
+
+def update_order_from_telegram(admin_chat_id, order_id, action):
+    if not is_admin(admin_chat_id):
+        return
+    status_map = {"accept": "قيد المعالجة", "done": "مكتمل", "reject": "مرفوض"}
+    status = status_map.get(action)
+    if not status:
+        return
+    con = db()
+    try:
+        with con.cursor() as cur:
+            cur.execute("""
+                UPDATE orders
+                SET status = %s
+                WHERE id = %s
+                RETURNING user_id, product
+            """, (status, order_id))
+            row = cur.fetchone()
+        con.commit()
+    except Exception:
+        con.rollback()
+        app.logger.exception("Telegram order status update failed")
+        send(admin_chat_id, "تعذر تحديث الطلب. حاول مرة أخرى.")
+        return
+    finally:
+        con.close()
+
+    if not row:
+        send(admin_chat_id, "رقم الطلب غير موجود.")
+        return
+    customer_id = row.get("user_id")
+    if customer_id:
+        send(
+            customer_id,
+            f"🔔 تحديث طلبك في Global Digital Shop\n\n"
+            f"🧾 رقم الطلب: #{order_id}\n"
+            f"🛍️ المنتج: {row.get('product') or '—'}\n"
+            f"📍 الحالة الجديدة: *{status}*"
+        )
+    send(admin_chat_id, f"✅ تم تحديث الطلب #{order_id} إلى: {status}")
 
 
 # =====================================================
@@ -1950,160 +2111,195 @@ def health():
 # TELEGRAM WEBHOOK
 # =====================================================
 
+
+# =====================================================
+# TELEGRAM WEBHOOK
+# =====================================================
+
 @app.route("/webhook", methods=["POST"])
 def webhook():
-
-    # FIX: the webhook secret is mandatory. Without it anybody who knows
-    # ADMIN_CHAT_ID could forge admin commands.
     if not WEBHOOK_SECRET:
         app.logger.error("WEBHOOK_SECRET is not configured")
         return "Webhook secret is not configured", 503
 
-    supplied = request.headers.get(
-        "X-Telegram-Bot-Api-Secret-Token", ""
-    )
-
+    supplied = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
     if not supplied or not safe_equal(supplied, WEBHOOK_SECRET):
         return "Unauthorized", 401
 
     update = request.get_json(silent=True) or {}
-
     try:
-
         if "callback_query" in update:
-
             query = update["callback_query"]
-
             answer_callback(query.get("id", ""))
-
             message = query.get("message") or {}
             chat = message.get("chat") or {}
-
             if not chat.get("id"):
                 return jsonify(ok=True)
 
             chat_id = chat["id"]
-            data = query.get("data", "")
-            username = query.get("from", {}).get("username", "")
+            data = str(query.get("data") or "")
+            username = (query.get("from") or {}).get("username") or ""
 
-            if data.startswith("cat:"):
+            if data == "categories":
+                show_categories(chat_id)
+            elif data == "search:hint":
+                send(chat_id, "🔎 للبحث أرسل الأمر بهذا الشكل:\n/search اسم المنتج")
+            elif data.startswith("cat:"):
                 index = int(data.split(":", 1)[1])
-
                 if 0 <= index < len(CATEGORIES):
-                    show_products(chat_id, CATEGORIES[index])
-
+                    show_products(chat_id, CATEGORIES[index], 0)
+            elif data.startswith("pagecat:"):
+                _, raw_index, raw_offset = data.split(":", 2)
+                index, offset = int(raw_index), max(0, int(raw_offset))
+                if 0 <= index < len(CATEGORIES):
+                    show_products(chat_id, CATEGORIES[index], offset)
             elif data.startswith("prod:"):
-                show_product(
-                    chat_id,
-                    valid_id(data.split(":", 1)[1])
-                )
-
+                show_product(chat_id, valid_id(data.split(":", 1)[1]))
             elif data.startswith("order:"):
-                create_order(
-                    chat_id,
-                    username,
-                    valid_id(data.split(":", 1)[1])
-                )
-
+                create_order(chat_id, username, valid_id(data.split(":", 1)[1]))
+            elif data.startswith("myorders:"):
+                show_customer_orders(chat_id, max(0, int(data.split(":", 1)[1])))
+            elif data == "adm:orders" and is_admin(chat_id):
+                show_admin_orders(chat_id)
+            elif data.startswith("adm:") and is_admin(chat_id):
+                _, action, raw_order_id = data.split(":", 2)
+                update_order_from_telegram(chat_id, valid_id(raw_order_id), action)
             return jsonify(ok=True)
 
         message = update.get("message") or {}
-
         if not message:
             return jsonify(ok=True)
 
-        chat_id = message["chat"]["id"]
-        text = (message.get("text") or "").strip()
+        chat_id = message.get("chat", {}).get("id")
+        if not chat_id:
+            return jsonify(ok=True)
+        text_value = (message.get("text") or "").strip()
+        username = (message.get("from") or {}).get("username") or ""
+        first_name = (message.get("from") or {}).get("first_name") or "عميل"
 
-        if is_admin(chat_id) and text in (
-            "📦 الطلبات", "🛍️ المنتجات", "➕ إضافة منتج", "💰 المحفظة", "ℹ️ تعليمات الإدارة"
-        ):
-            if text == "📦 الطلبات":
-                handle_admin(chat_id, "/orders")
-            elif text == "🛍️ المنتجات":
+        if is_admin(chat_id):
+            if text_value in ("/start", "/admin", "ℹ️ تعليمات الإدارة"):
+                admin_help(chat_id)
+            elif text_value in ("📦 الطلبات", "/orders"):
+                show_admin_orders(chat_id)
+            elif text_value in ("🛍️ المنتجات", "/products"):
                 handle_admin(chat_id, "/products")
-            elif text == "💰 المحفظة":
+            elif text_value in ("💰 المحفظة", "/wallet"):
                 handle_admin(chat_id, "/wallet")
-            elif text == "➕ إضافة منتج":
-                send(
-                    chat_id,
-                    "لإضافة منتج أرسل الأمر بهذه الصيغة:\n"
-                    "/add الاسم | القسم | السعر\n\n"
-                    "مثال:\n/add Canva Pro | اشتراكات | 1500"
-                )
+            elif text_value == "➕ إضافة منتج":
+                send(chat_id, "➕ لإضافة منتج استخدم:\n/add الاسم | القسم | السعر\n\nيجب أن يكون اسم القسم مطابقاً لقائمة الأقسام.")
+            elif text_value.startswith("/reply "):
+                try:
+                    _, target_id, reply_text = text_value.split(maxsplit=2)
+                    if not target_id.isdigit() or not reply_text:
+                        raise ValueError
+                    ok = send(target_id, f"💬 رسالة من دعم Global Digital Shop:\n\n{reply_text}")
+                    send(chat_id, "✅ تم إرسال الرد." if ok else "تعذر إرسال الرد إلى العميل.")
+                except ValueError:
+                    send(chat_id, "الصيغة: /reply TELEGRAM_ID نص الرسالة")
+            elif text_value.startswith("/search "):
+                search_term = text_value[8:].strip()
+                if len(search_term) < 2:
+                    send(chat_id, "اكتب كلمتين على الأقل للبحث.")
+                else:
+                    handle_admin(chat_id, "/products")
+            elif text_value.startswith("/"):
+                handle_admin(chat_id, text_value)
             else:
                 admin_help(chat_id)
+            return jsonify(ok=True)
 
-        elif is_admin(chat_id) and text.startswith("/"):
-            handle_admin(chat_id, text)
-
-        elif text == "/start":
+        if text_value in ("/start", "/menu"):
             send(
                 chat_id,
-                "مرحباً بك في Global Digital Shop 🌐\n"
-                "متجرك للخدمات والمنتجات الرقمية.",
+                f"مرحباً {first_name} بك في *Global Digital Shop* 🌐\n\n"
+                "وجهتك للخدمات والمنتجات الرقمية.\n"
+                "تصفح الأقسام، اطلب بسهولة، وتابع حالة طلباتك من هنا.\n\n"
+                "اختر الخدمة من القائمة:",
                 main_menu()
             )
-
-        elif text == "🛍️ المنتجات":
+        elif text_value in ("🛍️ المنتجات", "المنتجات"):
             show_categories(chat_id)
-
-        elif text == "📦 طلباتي":
-
-            con = db()
-
-            try:
-                with con.cursor() as cur:
-                    cur.execute("""
-                        SELECT *
-                        FROM orders
-                        WHERE user_id = %s
-                        ORDER BY id DESC
-                    """, (str(chat_id),))
-
-                    rows = cur.fetchall()
-
-            finally:
-                con.close()
-
-            result = "\n".join(
-                f"طلب #{o['id']} - {o['product']} - {o['status']}\n"
-                f"الإجمالي: {o['total_amount'] if o['total_amount'] is not None else 'غير محدد'} {o.get('currency') or 'DZD'}\n"
-                f"المدفوع المؤكد: {o['verified_amount_paid'] or 0} {o.get('currency') or 'DZD'}\n"
-                f"الدفع: {o['payment_status']}"
-                for o in rows
-            )
-
-            send(chat_id, result or "ليس لديك طلبات حالياً.")
-
-        elif text == "💳 شحن المحفظة":
+        elif text_value in ("📦 طلباتي", "طلباتي"):
+            show_customer_orders(chat_id, 0)
+        elif text_value in ("💳 شحن المحفظة", "شحن المحفظة"):
             send(
                 chat_id,
-                "💳 لطلب شحن محفظة المتجر، افتح الرابط التالي وأدخل رقم Telegram ID الخاص بك والمبلغ وطريقة الدفع:\n"
-                "https://global-digital-shop.onrender.com/wallet/deposit\n\n"
-                "تنبيه: الطلب يبقى قيد المراجعة. لا يُضاف أي رصيد حتى تتحقق الإدارة من وصول المال فعلياً."
+                "💳 *شحن محفظة Global Digital Shop*\n\n"
+                "لإرسال طلب شحن آمن، افتح صفحة الإيداع الرسمية:\n"
+                f"{TG_STORE_URL}/wallet/deposit\n\n"
+                "طرق الدفع المتاحة: PayPal وBaridiMob.\n"
+                "⚠️ يبقى الطلب قيد المراجعة، ولا يضاف أي رصيد قبل تحقق الإدارة من وصول المبلغ فعلياً.",
+                tg_keyboard([[{"text": "💳 فتح صفحة شحن المحفظة", "url": f"{TG_STORE_URL}/wallet/deposit"}]])
             )
-
-        elif text == "🌐 اللغة":
-            send(chat_id, "اللغة العربية متاحة حالياً.")
-
-        elif text == "📞 التواصل":
-            send(chat_id, "للتواصل مع الإدارة، أرسل رسالتك هنا.")
-
+        elif text_value in ("🌐 اللغة", "اللغة"):
+            send(chat_id, "🌐 لغة البوت الحالية: العربية.\nسيتم إضافة اللغات الأخرى بعد تجهيز الترجمات الكاملة.")
+        elif text_value in ("📞 التواصل", "التواصل"):
+            send(
+                chat_id,
+                "📞 *الدعم وخدمة العملاء*\n\n"
+                "لإرسال رسالة مباشرة إلى الإدارة، اكتب:\n"
+                "/message ثم مسافة ثم رسالتك.\n\n"
+                "مثال:\n/message أريد الاستفسار عن طلبي رقم 25"
+            )
+        elif text_value.startswith("/message "):
+            body = text_value[9:].strip()
+            if len(body) < 3:
+                send(chat_id, "اكتب رسالتك بعد الأمر /message.")
+            elif ADMIN_CHAT_ID:
+                sent = send(
+                    ADMIN_CHAT_ID,
+                    "📩 *رسالة دعم جديدة*\n\n"
+                    f"👤 العميل: {first_name} (@{username or 'بدون اسم'})\n"
+                    f"🆔 Telegram ID: `{chat_id}`\n\n"
+                    f"💬 الرسالة:\n{body}\n\n"
+                    f"للرد: /reply {chat_id} نص الرد"
+                )
+                send(chat_id, "✅ تم إرسال رسالتك إلى فريق الدعم." if sent else "تعذر إرسال الرسالة حالياً، حاول لاحقاً.")
+            else:
+                send(chat_id, "خدمة الدعم غير متاحة مؤقتاً. حاول لاحقاً.")
+        elif text_value.startswith("/search "):
+            term = text_value[8:].strip()
+            if len(term) < 2:
+                send(chat_id, "اكتب اسم المنتج أو جزءاً منه بعد /search.")
+            else:
+                con = db()
+                try:
+                    with con.cursor() as cur:
+                        cur.execute("""
+                            SELECT id, name, price, currency
+                            FROM products
+                            WHERE active = TRUE
+                              AND (name ILIKE %s OR category ILIKE %s)
+                            ORDER BY id DESC
+                            LIMIT 15
+                        """, (f"%{term}%", f"%{term}%"))
+                        matches = cur.fetchall()
+                finally:
+                    con.close()
+                if not matches:
+                    send(chat_id, f"لم نعثر على نتائج لـ «{term}».")
+                else:
+                    kb = [[{
+                        "text": f"{p['name']} · {p.get('price') or '—'} {p.get('currency') or 'DZD'}",
+                        "callback_data": f"prod:{p['id']}"
+                    }] for p in matches]
+                    send(chat_id, f"🔎 نتائج البحث عن «{term}»:", tg_keyboard(kb))
+        elif text_value == "/id":
+            send(chat_id, f"معرّف Telegram الخاص بك:\n`{chat_id}`")
         else:
             send(
                 chat_id,
-                "استخدم أزرار القائمة للمتابعة.",
+                "لم أفهم طلبك.\nاستخدم أزرار القائمة أو اكتب /start للعودة إلى القائمة الرئيسية.\nللبحث: /search اسم المنتج",
                 main_menu()
             )
 
     except Exception:
         app.logger.exception("Webhook processing failed")
-
         if "message" in update:
             send(
                 update["message"].get("chat", {}).get("id", ""),
-                "حدث خطأ مؤقت. حاول مرة أخرى."
+                "حدث خطأ مؤقت أثناء تنفيذ الطلب. حاول مرة أخرى بعد قليل."
             )
 
     return jsonify(ok=True)
