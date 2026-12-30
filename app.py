@@ -1,6 +1,7 @@
 """Global Digital Shop - متجر تيليغرام، واجهة ويب، ولوحة إدارة (ملف واحد)."""
 import logging
 import os
+import re
 import psycopg2
 import requests
 import secrets
@@ -305,7 +306,7 @@ details summary{cursor:pointer;color:var(--gold2);font-weight:600}
 <button type="submit" class="danger">خروج</button>
 </form>
 <nav class="nav">
-{% for href, label in [('/admin','📊 الرئيسية'),('/admin/customers','👥 الزبائن'),('/admin/finance','💰 المالية'),('/admin/expenses','🧾 المصاريف'),('/admin/deliveries','🚀 التسليم'),('/admin/subscriptions','🔁 الاشتراكات')] %}
+{% for href, label in [('/admin','📊 الرئيسية'),('/admin/orders','🧾 الطلبات'),('/admin/customers','👥 الزبائن'),('/admin/finance','💰 المالية'),('/admin/expenses','🧾 المصاريف'),('/admin/deliveries','🚀 التسليم'),('/admin/subscriptions','🔁 الاشتراكات'),('/admin/settings','⚙️ ربط البوت')] %}
 <a href="{{ href }}" class="{{ 'active' if request.path == href or (href != '/admin' and request.path.startswith(href)) else '' }}">{{ label }}</a>
 {% endfor %}
 </nav>
@@ -386,6 +387,8 @@ TEMPLATES["dashboard.html"] = r'''{% extends "base.html" %}
 {% for c in categories %}<option>{{c}}</option>{% endfor %}
 </select>
 <input name="price" type="number" min="0" step=".01" placeholder="السعر" required>
+<input name="image_url" type="url" placeholder="رابط صورة (https) — اختياري">
+<input name="description" placeholder="وصف المنتج — اختياري">
 <button class="gold">إضافة</button>
 </form>
 </div>
@@ -406,6 +409,8 @@ TEMPLATES["dashboard.html"] = r'''{% extends "base.html" %}
 {% endfor %}
 </select>
 <input name="price" type="number" min="0" step=".01" value="{{p.price}}" required>
+<input name="image_url" type="url" value="{{p.image_url or ''}}" placeholder="رابط الصورة">
+<input name="description" value="{{p.description or ''}}" placeholder="الوصف">
 <button>حفظ</button>
 </form>
 <form method="post" onsubmit="return confirm('حذف المنتج؟')">
@@ -419,49 +424,9 @@ TEMPLATES["dashboard.html"] = r'''{% extends "base.html" %}
 </div>
 
 <div class="card">
-<h3>💳 الطلبات والمدفوعات</h3>
-{% for o in orders %}
-<div class="card">
-<b>#{{o.id}} — {{o.product}}</b>
-<p>الزبون: {{o.username or 'بدون اسم'}} | Telegram: {{o.user_id}}</p>
-<p><span class="pill {{ 'ok' if o.status=='مكتمل' else 'bad' if o.status=='مرفوض' else 'warn' if o.status=='قيد المعالجة' else 'info' }}">{{o.status}}</span> <span class="pill {{ 'ok' if o.payment_status=='مدفوع بالكامل' else 'warn' if o.payment_status=='دفع جزئي' else 'bad' }}">{{o.payment_status}}</span></p>
-
-<form method="post" class="row">
-<input type="hidden" name="_csrf_token" value="{{ csrf_token_value }}">
-<input type="hidden" name="action" value="status">
-<input type="hidden" name="id" value="{{o.id}}">
-<select name="status">
-{% for s in ['جديد','قيد المعالجة','مكتمل','مرفوض'] %}
-<option {% if s==o.status %}selected{% endif %}>{{s}}</option>
-{% endfor %}
-</select>
-<button>تحديث الحالة</button>
-</form>
-
-<div class="payment">
-<p>الإجمالي: {{o.total_amount if o.total_amount is not none else 'غير محدد'}} DZD | المدفوع: {{o.amount_paid or 0}} DZD</p>
-<form method="post">
-<input type="hidden" name="_csrf_token" value="{{ csrf_token_value }}">
-<input type="hidden" name="action" value="payment">
-<input type="hidden" name="id" value="{{o.id}}">
-<label>الإجمالي</label>
-<input name="total_amount" type="number" min="0" step=".01" value="{{o.total_amount if o.total_amount is not none else ''}}" required>
-<label>المدفوع</label>
-<input name="amount_paid" type="number" min="0" step=".01" value="{{o.amount_paid or 0}}" required>
-<select name="payment_method" required>
-<option value="">طريقة الدفع</option>
-{% for m in methods %}
-<option value="{{m}}" {% if o.payment_method==m %}selected{% endif %}>{{m}}</option>
-{% endfor %}
-</select>
-<input name="payment_reference" placeholder="مرجع الدفع" value="{{o.payment_reference or ''}}">
-<button class="gold">حفظ الدفع</button>
-</form>
-<a class="btn" href="/admin/invoices/{{o.id}}" target="_blank">الفاتورة</a>
-<a class="btn" href="/admin/deliveries">التسليم</a>
-</div>
-</div>
-{% else %}<p>لا توجد طلبات.</p>{% endfor %}
+<h3>💳 إدارة الطلبات</h3>
+<p>تحديث الحالات، تسجيل الدفع، والفواتير.</p>
+<a class="btn" href="/admin/orders">فتح إدارة الطلبات</a>
 </div>
 {% endblock %}
 '''
@@ -591,7 +556,8 @@ TEMPLATES["finance.html"] = r'''{% extends "base.html" %}
 ('صافي الشهر',monthly_profit),
 ('إيرادات اليوم المسجلة',daily_revenue),
 ('مصاريف اليوم',daily_expenses),
-('صافي اليوم',daily_profit)
+('صافي اليوم',daily_profit),
+('مبالغ غير محصلة',outstanding)
 ] %}
 <div class="card">{{label}}
 <div class="num">{{"%.2f"|format(val|float)}} DZD</div>
@@ -722,8 +688,8 @@ nav{display:flex;justify-content:space-between;align-items:center;padding:16px 0
 .badges span{padding:6px 14px;border-radius:99px;background:rgba(255,255,255,.06);border:1px solid var(--line);font-size:14px}
 input{width:100%;padding:15px 18px;border-radius:15px;border:1px solid var(--line);background:#0c1529;color:#fff;font:inherit}
 .chips{display:flex;gap:8px;overflow-x:auto;padding:14px 0}
-.chips button{white-space:nowrap;padding:9px 16px;border-radius:99px;border:1px solid var(--line);background:rgba(255,255,255,.04);color:var(--muted);font:inherit;font-weight:600;cursor:pointer}
-.chips button.on{color:#1b1405;background:linear-gradient(135deg,var(--gold2),var(--gold))}
+.chips a{text-decoration:none;white-space:nowrap;padding:9px 16px;border-radius:99px;border:1px solid var(--line);background:rgba(255,255,255,.04);color:var(--muted);font:inherit;font-weight:600;cursor:pointer}
+.chips a.on{color:#1b1405;background:linear-gradient(135deg,var(--gold2),var(--gold))}
 .products{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:14px;padding:6px 0 40px}
 .p{display:flex;flex-direction:column;gap:8px;padding:20px;border-radius:22px;border:1px solid var(--line);background:linear-gradient(165deg,rgba(255,255,255,.075),rgba(255,255,255,.02));transition:transform .2s,border-color .2s}
 .p:hover{transform:translateY(-4px);border-color:rgba(217,173,75,.55)}
@@ -731,6 +697,7 @@ input{width:100%;padding:15px 18px;border-radius:15px;border:1px solid var(--lin
 .p h3{margin:4px 0 0;font-size:18px;overflow-wrap:anywhere}
 .p small{color:var(--muted)}
 .price{font-size:24px;font-weight:800;color:var(--gold2);margin-top:auto}
+.p img{width:100%;height:150px;object-fit:cover;border-radius:15px}
 .empty{text-align:center;color:var(--muted);padding:40px 0}
 footer{border-top:1px solid var(--line);padding:24px 0;text-align:center;color:var(--muted);font-size:14px}
 </style>
@@ -748,44 +715,31 @@ footer{border-top:1px solid var(--line);padding:24px 0;text-align:center;color:v
 <div class="badges"><span>⚡ تسليم سريع</span><span>🔒 دفع آمن</span><span>💬 دعم مباشر</span><span>💳 BaridiMob و CCP</span></div>
 </section>
 <section id="shop">
-<input id="q" type="search" placeholder="🔎 ابحث عن منتج..." aria-label="بحث">
+<form method="get" action="/#shop">
+<input name="q" type="search" value="{{ q }}" placeholder="🔎 ابحث عن منتج ثم اضغط إدخال" aria-label="بحث">
+</form>
 <div class="chips">
-<button class="on" data-c="">✨ الكل</button>
-{% for c in categories %}<button data-c="{{ c }}">{{ icons.get(c, '🛍️') }} {{ c }}</button>{% endfor %}
+<a class="{{ 'on' if not current else '' }}" href="/#shop">✨ الكل</a>
+{% for c in categories %}<a class="{{ 'on' if c == current else '' }}" href="/?c={{ loop.index0 }}#shop">{{ icons.get(c, '🛍️') }} {{ c }}</a>{% endfor %}
 </div>
 <div class="products">
 {% for p in products %}
-<article class="p" data-c="{{ p.category }}" data-n="{{ p.name|lower }}">
-<div class="ico">{{ icons.get(p.category, '🛍️') }}</div>
+<article class="p">
+{% if p.image_url %}<img src="{{ p.image_url }}" alt="{{ p.name }}" loading="lazy">{% else %}<div class="ico">{{ icons.get(p.category, '🛍️') }}</div>{% endif %}
 <h3>{{ p.name }}</h3>
 <small>{{ p.category }}</small>
+{% if p.description %}<small>{{ p.description }}</small>{% endif %}
 <div class="price">{{ p.price }} <small>DZD</small></div>
-<a class="btn {{ '' if bot_username else 'off' }}" href="{{ 'https://t.me/' ~ bot_username ~ '?start=prod_' ~ p.id if bot_username else '#' }}" target="_blank" rel="noopener">اطلب عبر تيليغرام</a>
+{% if bot_username %}<a class="btn" href="https://t.me/{{ bot_username }}?start=prod_{{ p.id }}">🛒 اطلب عبر تيليغرام</a>
+{% else %}<span class="btn off">البوت غير مربوط بعد</span>{% endif %}
 </article>
 {% endfor %}
 </div>
-<div class="empty" id="empty" {% if products %}hidden{% endif %}>لا توجد منتجات مطابقة حالياً.</div>
+{% if failed %}<div class="empty">تعذر تحميل المنتجات حالياً. حدّث الصفحة بعد قليل.</div>
+{% elif not products %}<div class="empty">لا توجد منتجات مطابقة حالياً.</div>{% endif %}
 </section>
 <footer>© {{ store_name }}</footer>
 </div>
-<script>
-var q=document.getElementById('q'),cat='';
-function run(){
-var t=q.value.trim().toLowerCase(),n=0;
-document.querySelectorAll('.p').forEach(function(el){
-var ok=(!cat||el.dataset.c===cat)&&el.dataset.n.indexOf(t)>-1;
-el.style.display=ok?'':'none';if(ok)n++;
-});
-document.getElementById('empty').hidden=n>0;
-}
-q.addEventListener('input',run);
-document.querySelectorAll('.chips button').forEach(function(b){
-b.addEventListener('click',function(){
-document.querySelectorAll('.chips button').forEach(function(x){x.classList.remove('on')});
-b.classList.add('on');cat=b.dataset.c;run();
-});
-});
-</script>
 </body>
 </html>
 '''
@@ -1034,6 +988,34 @@ def init_db():
                 ON subscriptions(end_date)
             """)
 
+        # Additive migrations for databases created by older versions.
+        with con.cursor() as cur:
+            cur.execute("ALTER TABLE products ADD COLUMN IF NOT EXISTS description TEXT")
+        with con.cursor() as cur:
+            cur.execute("ALTER TABLE products ADD COLUMN IF NOT EXISTS image_url TEXT")
+        with con.cursor() as cur:
+            cur.execute("ALTER TABLE expenses ADD COLUMN IF NOT EXISTS title TEXT")
+        with con.cursor() as cur:
+            cur.execute("ALTER TABLE expenses ADD COLUMN IF NOT EXISTS category TEXT")
+        with con.cursor() as cur:
+            cur.execute("ALTER TABLE expenses ADD COLUMN IF NOT EXISTS amount NUMERIC(12,2)")
+        with con.cursor() as cur:
+            cur.execute("ALTER TABLE expenses ADD COLUMN IF NOT EXISTS description TEXT")
+        with con.cursor() as cur:
+            cur.execute("ALTER TABLE expenses ADD COLUMN IF NOT EXISTS expense_date DATE DEFAULT CURRENT_DATE")
+        with con.cursor() as cur:
+            cur.execute("ALTER TABLE expenses ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP")
+        with con.cursor() as cur:
+            cur.execute("ALTER TABLE payment_transactions ADD COLUMN IF NOT EXISTS order_id INTEGER")
+        with con.cursor() as cur:
+            cur.execute("ALTER TABLE payment_transactions ADD COLUMN IF NOT EXISTS amount NUMERIC(12,2)")
+        with con.cursor() as cur:
+            cur.execute("ALTER TABLE payment_transactions ADD COLUMN IF NOT EXISTS payment_method TEXT")
+        with con.cursor() as cur:
+            cur.execute("ALTER TABLE payment_transactions ADD COLUMN IF NOT EXISTS payment_reference TEXT")
+        with con.cursor() as cur:
+            cur.execute("ALTER TABLE payment_transactions ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP")
+
         con.commit()
 
     except Exception:
@@ -1148,6 +1130,35 @@ def main_menu():
     }
 
 
+def tg(method, payload=None):
+    """Call a Telegram Bot API method and return its JSON answer."""
+    if not BOT_TOKEN:
+        return {"ok": False, "description": "BOT_TOKEN is missing"}
+    try:
+        return requests.post(
+            f"https://api.telegram.org/bot{BOT_TOKEN}/{method}",
+            json=payload or {},
+            timeout=15
+        ).json()
+    except (requests.RequestException, ValueError):
+        app.logger.error("Telegram call failed: %s", method)
+        return {"ok": False, "description": "تعذر الاتصال بتيليغرام"}
+
+
+_BOT_NAME = {}
+
+
+def bot_username():
+    """BOT_USERNAME from the environment, otherwise ask Telegram once."""
+    if BOT_USERNAME:
+        return BOT_USERNAME
+    if not _BOT_NAME.get("name"):
+        result = tg("getMe")
+        if result.get("ok"):
+            _BOT_NAME["name"] = result["result"].get("username", "")
+    return _BOT_NAME.get("name", "")
+
+
 # =====================================================
 # 6) بوت تيليغرام
 # =====================================================
@@ -1189,42 +1200,89 @@ def show_welcome(chat_id, first_name=""):
 
 def show_categories(chat_id):
 
-    keyboard = {"inline_keyboard": [
-        [{"text": f"{icon_for(c)}  {c}", "callback_data": f"cat:{i}"}]
+    counts = {
+        row["category"]: row["n"]
+        for row in fetch(
+            "SELECT category, COUNT(*) AS n FROM products GROUP BY category", ()
+        )
+    }
+
+    buttons = [
+        {"text": f"{icon_for(c)} {c} ({counts.get(c, 0)})",
+         "callback_data": f"cat:{i}"}
         for i, c in enumerate(CATEGORIES)
-    ]}
+    ]
 
     send(
         chat_id,
-        "🛍️ <b>أقسام المتجر</b>\n\nاختر القسم الذي يناسبك:",
-        keyboard,
+        "━━━━━━━━━━━━━━\n🛍️ <b>أقسام المتجر</b>\n━━━━━━━━━━━━━━\n"
+        "اختر القسم الذي يناسبك 👇",
+        {"inline_keyboard": [buttons[i:i + 2] for i in range(0, len(buttons), 2)]},
         html=True
     )
 
 
-def show_products(chat_id, category):
+def product_card(chat_id, product, buttons):
 
-    products = fetch(
-        "SELECT id, name, price FROM products WHERE category = %s ORDER BY id",
-        (category,)
+    description = (product.get("description") or "").strip()
+
+    text = (
+        "━━━━━━━━━━━━━━\n"
+        f"💎 <b>{esc(product['name'])}</b>\n"
+        "━━━━━━━━━━━━━━\n"
+        + (f"📝 {esc(description[:600])}\n\n" if description else "")
+        + f"📂 {esc(product['category'])}\n"
+        f"💰 السعر: <b>{esc(product['price'])} DZD</b>\n"
+        "⚡ تسليم رقمي سريع"
     )
+    keyboard = {"inline_keyboard": buttons}
 
-    buttons = [
-        [{"text": f"{p['name']}  •  {p['price']} DZD",
-          "callback_data": f"prod:{p['id']}"}]
-        for p in products
+    if product.get("image_url"):
+        result = tg("sendPhoto", {
+            "chat_id": chat_id,
+            "photo": product["image_url"],
+            "caption": text,
+            "parse_mode": "HTML",
+            "reply_markup": keyboard
+        })
+        if result.get("ok"):
+            return
+
+    send(chat_id, text, keyboard, html=True)
+
+
+def show_products(chat_id, category, page=0):
+
+    per_page = 5
+    products = fetch(
+        "SELECT * FROM products WHERE category = %s ORDER BY id", (category,)
+    )
+    index = CATEGORIES.index(category)
+    page = max(page, 0)
+
+    for product in products[page * per_page:(page + 1) * per_page]:
+        product_card(chat_id, product, [[
+            {"text": "✅ اطلب الآن", "callback_data": f"order:{product['id']}"}
+        ]])
+
+    arrows = []
+    if page > 0:
+        arrows.append({"text": "◀️ السابق", "callback_data": f"page:{index}:{page - 1}"})
+    if (page + 1) * per_page < len(products):
+        arrows.append({"text": "التالي ▶️", "callback_data": f"page:{index}:{page + 1}"})
+
+    buttons = ([arrows] if arrows else []) + [
+        [{"text": "⬅️ رجوع للأقسام", "callback_data": "cats"}]
     ]
-    buttons.append([{"text": "⬅️ رجوع للأقسام", "callback_data": "cats"}])
 
     note = (
-        "اختر المنتج للاطلاع على التفاصيل 👇"
-        if products
+        f"{len(products)} منتج في هذا القسم" if products
         else "لا توجد منتجات في هذا القسم حالياً. تابعنا قريباً ✨"
     )
 
     send(
         chat_id,
-        f"{icon_for(category)} <b>{esc(category)}</b>\n\n{note}",
+        f"{icon_for(category)} <b>{esc(category)}</b>\n{note}",
         {"inline_keyboard": buttons},
         html=True
     )
@@ -1238,25 +1296,10 @@ def show_product(chat_id, product_id):
         send(chat_id, "المنتج غير موجود.")
         return
 
-    product = rows[0]
-    category = product["category"]
-    back = (
-        f"cat:{CATEGORIES.index(category)}"
-        if category in CATEGORIES else "cats"
-    )
-
-    send(
-        chat_id,
-        f"{icon_for(category)} <b>{esc(product['name'])}</b>\n\n"
-        f"📂 القسم: {esc(category)}\n"
-        f"💰 السعر: <b>{esc(product['price'])} DZD</b>\n"
-        "⚡ تسليم رقمي سريع بعد تأكيد الدفع",
-        {"inline_keyboard": [
-            [{"text": "✅ اطلب الآن", "callback_data": f"order:{product_id}"}],
-            [{"text": "⬅️ رجوع", "callback_data": back}]
-        ]},
-        html=True
-    )
+    product_card(chat_id, rows[0], [
+        [{"text": "✅ اطلب الآن", "callback_data": f"order:{product_id}"}],
+        [{"text": "🛍️ كل الأقسام", "callback_data": "cats"}]
+    ])
 
 
 def payment_text():
@@ -1686,6 +1729,12 @@ def webhook():
                 if 0 <= index < len(CATEGORIES):
                     show_products(chat_id, CATEGORIES[index])
 
+            elif data.startswith("page:"):
+                _, index, page = data.split(":")
+
+                if 0 <= int(index) < len(CATEGORIES):
+                    show_products(chat_id, CATEGORIES[int(index)], int(page))
+
             elif data.startswith("prod:"):
                 show_product(
                     chat_id,
@@ -1813,6 +1862,7 @@ def web_admin_logout():
 def web_admin():
 
     con = db()
+    notify = None
 
     try:
         with con.cursor() as cur:
@@ -1830,19 +1880,26 @@ def web_admin():
                     if not name or category not in CATEGORIES:
                         return "تحقق من بيانات المنتج.", 400
 
+                    description = request.form.get("description", "").strip() or None
+                    image_url = request.form.get("image_url", "").strip()
+
+                    if not image_url.startswith("https://"):
+                        image_url = None
+
                     if action == "add":
                         cur.execute("""
-                            INSERT INTO products(name,category,price)
-                            VALUES(%s,%s,%s)
-                        """, (name, category, str(price)))
+                            INSERT INTO products(name,category,price,description,image_url)
+                            VALUES(%s,%s,%s,%s,%s)
+                        """, (name, category, str(price), description, image_url))
 
                     else:
                         cur.execute("""
                             UPDATE products
-                            SET name=%s,category=%s,price=%s
+                            SET name=%s,category=%s,price=%s,
+                                description=%s,image_url=%s
                             WHERE id=%s
                         """, (
-                            name, category, str(price),
+                            name, category, str(price), description, image_url,
                             valid_id(request.form.get("id"))
                         ))
 
@@ -1861,12 +1918,21 @@ def web_admin():
                     ]:
                         return "حالة الطلب غير صحيحة.", 400
 
+                    order_id = valid_id(request.form.get("id"))
+
                     cur.execute("""
-                        UPDATE orders SET status=%s WHERE id=%s
-                    """, (
-                        status,
-                        valid_id(request.form.get("id"))
-                    ))
+                        UPDATE orders SET status=%s
+                        WHERE id=%s AND status IS DISTINCT FROM %s
+                        RETURNING user_id
+                    """, (status, order_id, status))
+
+                    changed = cur.fetchone()
+
+                    if changed:
+                        notify = (
+                            changed["user_id"],
+                            f"📌 تم تحديث طلبك رقم {order_id}: {status}"
+                        )
 
                 elif action == "payment":
 
@@ -1891,7 +1957,7 @@ def web_admin():
                         return "طريقة الدفع غير صحيحة.", 400
 
                     cur.execute("""
-                        SELECT amount_paid
+                        SELECT amount_paid, payment_status, user_id
                         FROM orders
                         WHERE id=%s
                         FOR UPDATE
@@ -1901,6 +1967,15 @@ def web_admin():
 
                     if not old:
                         return "الطلب غير موجود.", 404
+
+                    if (
+                        payment_state(total, paid) == "مدفوع بالكامل"
+                        and old["payment_status"] != "مدفوع بالكامل"
+                    ):
+                        notify = (
+                            old["user_id"],
+                            f"✅ تم استلام دفع طلبك رقم {order_id}. شكراً لك!"
+                        )
 
                     old_paid = old["amount_paid"] or Decimal("0")
                     difference = paid - old_paid
@@ -1933,6 +2008,13 @@ def web_admin():
                     return "الإجراء غير معروف.", 400
 
                 con.commit()
+
+                if notify:
+                    send(*notify)
+
+                if request.form.get("next") == "orders":
+                    return redirect("/admin/orders")
+
                 return redirect("/admin")
 
             cur.execute("SELECT * FROM products ORDER BY id DESC")
@@ -1983,6 +2065,177 @@ def web_admin():
 
     finally:
         con.close()
+
+
+TEMPLATES["orders.html"] = r'''{% extends "base.html" %}
+{% block title %}الطلبات{% endblock %}
+{% block content %}
+<h1>🧾 إدارة الطلبات</h1>
+<div class="card">
+<form method="get" class="row">
+<input name="q" value="{{ q }}" placeholder="رقم الطلب، المنتج، أو الزبون">
+<select name="status"><option value="">كل الحالات</option>{% for x in statuses %}<option {% if x==status %}selected{% endif %}>{{ x }}</option>{% endfor %}</select>
+<select name="pay"><option value="">كل حالات الدفع</option>{% for x in pays %}<option {% if x==pay %}selected{% endif %}>{{ x }}</option>{% endfor %}</select>
+<button class="gold">تصفية</button>
+</form>
+</div>
+<div class="card">
+<h3>الطلبات ({{ orders|length }})</h3>
+{% for o in orders %}
+<div class="card">
+<b>#{{o.id}} — {{o.product}}</b>
+<p>الزبون: {{o.username or 'بدون اسم'}} | Telegram: {{o.user_id}}</p>
+<p><span class="pill {{ 'ok' if o.status=='مكتمل' else 'bad' if o.status=='مرفوض' else 'warn' if o.status=='قيد المعالجة' else 'info' }}">{{o.status}}</span> <span class="pill {{ 'ok' if o.payment_status=='مدفوع بالكامل' else 'warn' if o.payment_status=='دفع جزئي' else 'bad' }}">{{o.payment_status}}</span></p>
+
+<form method="post" action="/admin" class="row">
+<input type="hidden" name="_csrf_token" value="{{ csrf_token_value }}">
+<input type="hidden" name="next" value="orders">
+<input type="hidden" name="action" value="status">
+<input type="hidden" name="id" value="{{o.id}}">
+<select name="status">
+{% for s in ['جديد','قيد المعالجة','مكتمل','مرفوض'] %}
+<option {% if s==o.status %}selected{% endif %}>{{s}}</option>
+{% endfor %}
+</select>
+<button>تحديث الحالة</button>
+</form>
+
+<div class="payment">
+<p>الإجمالي: {{o.total_amount if o.total_amount is not none else 'غير محدد'}} DZD | المدفوع: {{o.amount_paid or 0}} DZD</p>
+<form method="post" action="/admin">
+<input type="hidden" name="_csrf_token" value="{{ csrf_token_value }}">
+<input type="hidden" name="next" value="orders">
+<input type="hidden" name="action" value="payment">
+<input type="hidden" name="id" value="{{o.id}}">
+<label>الإجمالي</label>
+<input name="total_amount" type="number" min="0" step=".01" value="{{o.total_amount if o.total_amount is not none else ''}}" required>
+<label>المدفوع</label>
+<input name="amount_paid" type="number" min="0" step=".01" value="{{o.amount_paid or 0}}" required>
+<select name="payment_method" required>
+<option value="">طريقة الدفع</option>
+{% for m in methods %}
+<option value="{{m}}" {% if o.payment_method==m %}selected{% endif %}>{{m}}</option>
+{% endfor %}
+</select>
+<input name="payment_reference" placeholder="مرجع الدفع" value="{{o.payment_reference or ''}}">
+<button class="gold">حفظ الدفع</button>
+</form>
+<a class="btn" href="/admin/invoices/{{o.id}}" target="_blank">الفاتورة</a>
+<a class="btn" href="/admin/deliveries">التسليم</a>
+</div>
+</div>
+{% else %}<p>لا توجد طلبات.</p>{% endfor %}
+</div>
+{% endblock %}
+'''
+
+@app.route("/admin/orders")
+@admin_page
+def admin_orders():
+
+    q = request.args.get("q", "").strip()
+    status = request.args.get("status", "")
+    pay = request.args.get("pay", "")
+
+    sql = "SELECT * FROM orders WHERE TRUE"
+    params = []
+
+    if status:
+        sql += " AND status = %s"
+        params.append(status)
+
+    if pay:
+        sql += " AND payment_status = %s"
+        params.append(pay)
+
+    if q:
+        sql += (
+            " AND (CAST(id AS TEXT) = %s OR product ILIKE %s"
+            " OR COALESCE(username,'') ILIKE %s OR user_id = %s)"
+        )
+        params += [q.lstrip("#"), f"%{q}%", f"%{q}%", q]
+
+    con = db()
+
+    try:
+        with con.cursor() as cur:
+            cur.execute(sql + " ORDER BY id DESC LIMIT 100", params)
+            orders = cur.fetchall()
+    finally:
+        con.close()
+
+    return render_template(
+        "orders.html",
+        orders=orders, q=q, status=status, pay=pay,
+        methods=PAYMENT_METHODS,
+        statuses=["جديد", "قيد المعالجة", "مكتمل", "مرفوض"],
+        pays=["غير مدفوع", "دفع جزئي", "مدفوع بالكامل"]
+    )
+
+
+@app.route("/admin/settings", methods=["GET", "POST"])
+@admin_page
+def admin_settings():
+
+    url = f"https://{request.host}/webhook"
+    notice = ""
+
+    if request.method == "POST":
+
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", WEBHOOK_SECRET or ""):
+            notice = "❌ اضبط WEBHOOK_SECRET في Render: حروف إنجليزية وأرقام و _ و - فقط."
+        else:
+            result = tg("setWebhook", {
+                "url": url,
+                "secret_token": WEBHOOK_SECRET,
+                "allowed_updates": ["message", "callback_query"]
+            })
+            tg("setMyCommands", {"commands": [
+                {"command": "start", "description": "فتح المتجر"}
+            ]})
+            notice = (
+                "✅ تم ربط البوت بنجاح. أرسل /start للبوت."
+                if result.get("ok")
+                else "❌ " + str(result.get("description", "فشل الربط"))
+            )
+
+    variables = [
+        ("BOT_TOKEN", BOT_TOKEN), ("ADMIN_CHAT_ID", ADMIN_CHAT_ID),
+        ("WEBHOOK_SECRET", WEBHOOK_SECRET), ("DATABASE_URL", DATABASE_URL),
+        ("CRON_SECRET", CRON_SECRET), ("PAYMENT_INFO", PAYMENT_INFO)
+    ]
+
+    return render_template(
+        "settings.html",
+        notice=notice, url=url,
+        variables=[(name, bool(value)) for name, value in variables],
+        bot=bot_username(),
+        info=tg("getWebhookInfo").get("result") or {}
+    )
+
+
+TEMPLATES["settings.html"] = r'''{% extends "base.html" %}
+{% block title %}ربط البوت{% endblock %}
+{% block content %}
+<h1>⚙️ ربط البوت والإعدادات</h1>
+{% if notice %}<div class="card"><h3>{{ notice }}</h3></div>{% endif %}
+<div class="card">
+<h3>🤖 البوت: {% if bot %}@{{ bot }}{% else %}غير متصل (تحقق من BOT_TOKEN){% endif %}</h3>
+<p>الرابط المطلوب: {{ url }}</p>
+<p>الرابط المسجل: {{ info.url or 'لا يوجد' }}</p>
+<p>رسائل في الانتظار: {{ info.pending_update_count or 0 }}</p>
+{% if info.last_error_message %}<p><span class="pill bad">آخر خطأ: {{ info.last_error_message }}</span></p>{% endif %}
+<form method="post">
+<input type="hidden" name="_csrf_token" value="{{ csrf_token_value }}">
+<button class="gold">🔗 ربط البوت الآن</button>
+</form>
+</div>
+<div class="card">
+<h3>متغيرات Render</h3>
+{% for name, ok in variables %}<p>{{ name }} <span class="pill {{ 'ok' if ok else 'bad' }}">{{ 'مضبوط' if ok else 'غير مضبوط' }}</span></p>{% endfor %}
+</div>
+{% endblock %}
+'''
 
 
 @app.route("/admin/invoices/<int:order_id>")
@@ -2102,21 +2355,37 @@ def admin_customer_details(user_id):
 @app.route("/")
 def storefront():
 
+    q = request.args.get("q", "").strip()
+    current = request.args.get("c", "")
+    category = ""
+
+    if current.isdigit() and int(current) < len(CATEGORIES):
+        category = CATEGORIES[int(current)]
+
+    sql = "SELECT * FROM products WHERE TRUE"
+    params = []
+
+    if category:
+        sql += " AND category = %s"
+        params.append(category)
+
+    if q:
+        sql += " AND name ILIKE %s"
+        params.append(f"%{q}%")
+
     products = []
+    failed = False
     con = None
 
     try:
         con = db()
 
         with con.cursor() as cur:
-            cur.execute("""
-                SELECT id, name, category, price
-                FROM products
-                ORDER BY id DESC
-            """)
+            cur.execute(sql + " ORDER BY id DESC", params)
             products = cur.fetchall()
 
     except Exception:
+        failed = True
         app.logger.exception("Storefront failed to load products")
 
     finally:
@@ -2126,9 +2395,12 @@ def storefront():
     return render_template(
         "store.html",
         products=products,
+        failed=failed,
+        q=q,
+        current=category,
         categories=CATEGORIES,
         icons=CATEGORY_ICONS,
-        bot_username=BOT_USERNAME,
+        bot_username=bot_username(),
         store_name=STORE_NAME
     )
 
@@ -2764,6 +3036,14 @@ def admin_finance():
             daily_expenses = cur.fetchone()["total"]
 
             cur.execute("""
+                SELECT COALESCE(SUM(total_amount - COALESCE(amount_paid,0)),0) total
+                FROM orders
+                WHERE total_amount IS NOT NULL
+                AND status IS DISTINCT FROM 'مرفوض'
+            """)
+            outstanding = cur.fetchone()["total"]
+
+            cur.execute("""
                 SELECT *
                 FROM expenses
                 ORDER BY expense_date DESC,id DESC
@@ -2813,13 +3093,18 @@ def admin_finance():
             daily_expenses=daily_expenses,
             daily_profit=daily_revenue-daily_expenses,
             recent_expenses=recent_expenses,
-            monthly_rows=monthly_rows
+            monthly_rows=monthly_rows,
+            outstanding=outstanding
         )
 
-    except Exception:
+    except Exception as error:
         con.rollback()
         app.logger.exception("Finance page failed")
-        return "حدث خطأ أثناء تحميل الإدارة المالية.", 500
+        # Only the logged-in admin can reach this page.
+        return (
+            "حدث خطأ أثناء تحميل الإدارة المالية: "
+            f"{type(error).__name__}: {str(error)[:300]}"
+        ), 500, {"Content-Type": "text/plain; charset=utf-8"}
 
     finally:
         con.close()
