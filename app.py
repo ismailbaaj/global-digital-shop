@@ -1,6 +1,9 @@
 """Global Digital Shop - متجر تيليغرام، واجهة ويب، ولوحة إدارة (ملف واحد)."""
 import logging
 import os
+import zlib
+import struct
+import json
 import re
 import psycopg2
 import requests
@@ -10,7 +13,7 @@ import time
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from flask import Flask, abort, jsonify, redirect, render_template, request, session
-from functools import wraps
+from functools import lru_cache, wraps
 from html import escape
 from jinja2 import DictLoader
 from psycopg2.extras import RealDictCursor
@@ -205,7 +208,7 @@ app.config.update(
     SESSION_COOKIE_SECURE=COOKIE_SECURE,
     SESSION_COOKIE_SAMESITE="Lax",
     PERMANENT_SESSION_LIFETIME=timedelta(hours=12),
-    MAX_CONTENT_LENGTH=2 * 1024 * 1024,
+    MAX_CONTENT_LENGTH=6 * 1024 * 1024,
 )
 
 
@@ -306,7 +309,7 @@ details summary{cursor:pointer;color:var(--gold2);font-weight:600}
 <button type="submit" class="danger">خروج</button>
 </form>
 <nav class="nav">
-{% for href, label in [('/admin','📊 الرئيسية'),('/admin/orders','🧾 الطلبات'),('/admin/customers','👥 الزبائن'),('/admin/finance','💰 المالية'),('/admin/expenses','🧾 المصاريف'),('/admin/deliveries','🚀 التسليم'),('/admin/subscriptions','🔁 الاشتراكات'),('/admin/settings','⚙️ ربط البوت')] %}
+{% for href, label in [('/admin','📊 الرئيسية'),('/admin/orders','🧾 الطلبات'),('/admin/customers','👥 الزبائن'),('/admin/finance','💰 المالية'),('/admin/expenses','🧾 المصاريف'),('/admin/deliveries','🚀 التسليم'),('/admin/subscriptions','🔁 الاشتراكات'),('/admin/images','🖼️ الصور'),('/admin/settings','⚙️ ربط البوت')] %}
 <a href="{{ href }}" class="{{ 'active' if request.path == href or (href != '/admin' and request.path.startswith(href)) else '' }}">{{ label }}</a>
 {% endfor %}
 </nav>
@@ -698,6 +701,11 @@ input{width:100%;padding:15px 18px;border-radius:15px;border:1px solid var(--lin
 .p small{color:var(--muted)}
 .price{font-size:24px;font-weight:800;color:var(--gold2);margin-top:auto}
 .p img{width:100%;height:150px;object-fit:cover;border-radius:15px}
+.info{padding-bottom:34px}.info h2{color:var(--gold2)}
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+.steps div,details{padding:18px;border-radius:18px;border:1px solid var(--line);background:rgba(255,255,255,.04)}
+.steps b,.steps span{display:block}.steps span{color:var(--muted)}
+details{margin-bottom:10px}summary{cursor:pointer;font-weight:700}
 .empty{text-align:center;color:var(--muted);padding:40px 0}
 footer{border-top:1px solid var(--line);padding:24px 0;text-align:center;color:var(--muted);font-size:14px}
 </style>
@@ -725,7 +733,7 @@ footer{border-top:1px solid var(--line);padding:24px 0;text-align:center;color:v
 <div class="products">
 {% for p in products %}
 <article class="p">
-{% if p.image_url %}<img src="{{ p.image_url }}" alt="{{ p.name }}" loading="lazy">{% else %}<div class="ico">{{ icons.get(p.category, '🛍️') }}</div>{% endif %}
+<img src="/img/product/{{ p.id }}" alt="{{ p.name }}" loading="lazy">
 <h3>{{ p.name }}</h3>
 <small>{{ p.category }}</small>
 {% if p.description %}<small>{{ p.description }}</small>{% endif %}
@@ -737,6 +745,17 @@ footer{border-top:1px solid var(--line);padding:24px 0;text-align:center;color:v
 </div>
 {% if failed %}<div class="empty">تعذر تحميل المنتجات حالياً. حدّث الصفحة بعد قليل.</div>
 {% elif not products %}<div class="empty">لا توجد منتجات مطابقة حالياً.</div>{% endif %}
+</section>
+<section class="info">
+<h2>كيف تطلب؟</h2>
+<div class="steps">
+<div><b>1️⃣ اختر</b><span>اختر المنتج واضغط "اطلب عبر تيليغرام".</span></div>
+<div><b>2️⃣ ادفع</b><span>ادفع بالطريقة المناسبة وأرسل الإثبات في البوت.</span></div>
+<div><b>3️⃣ استلم</b><span>يصلك منتجك داخل تيليغرام بعد تأكيد الدفع.</span></div>
+</div>
+<h2>أسئلة شائعة</h2>
+<details><summary>كيف أتابع طلبي؟</summary><p>اضغط "طلباتي" داخل البوت.</p></details>
+<details><summary>ما طرق الدفع؟</summary><p>BaridiMob وCCP وغيرها، وتجدها داخل البوت.</p></details>
 </section>
 <footer>© {{ store_name }}</footer>
 </div>
@@ -1016,6 +1035,16 @@ def init_db():
         with con.cursor() as cur:
             cur.execute("ALTER TABLE payment_transactions ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP")
 
+        with con.cursor() as cur:
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS product_images (
+                    product_id INTEGER PRIMARY KEY
+                        REFERENCES products(id) ON DELETE CASCADE,
+                    mime TEXT NOT NULL,
+                    data BYTEA NOT NULL
+                )
+            """)
+
         con.commit()
 
     except Exception:
@@ -1122,7 +1151,8 @@ def copy_message(chat_id, from_chat_id, message_id):
 def main_menu():
     return {
         "keyboard": [
-            [{"text": "🛍️ المنتجات"}, {"text": "📦 طلباتي"}],
+            [{"text": "🛍️ المنتجات"}, {"text": "🔥 الأحدث"}],
+            [{"text": "📦 طلباتي"}],
             [{"text": "💳 طرق الدفع"}, {"text": "📞 الدعم"}]
         ],
         "resize_keyboard": True,
@@ -1160,6 +1190,226 @@ def bot_username():
 
 
 # =====================================================
+# صور المنتجات
+# =====================================================
+
+COVER_COLORS = [
+    ((91, 33, 182), (34, 211, 238)), ((190, 24, 93), (251, 146, 60)),
+    ((3, 105, 161), (45, 212, 191)), ((180, 83, 9), (250, 204, 21)),
+    ((6, 95, 70), (132, 204, 22)), ((157, 23, 77), (129, 140, 248)),
+    ((67, 56, 202), (236, 72, 153)), ((30, 58, 138), (217, 173, 75)),
+]
+
+
+@lru_cache(maxsize=16)
+def cover_png(index, width=800, height=500):
+    """A generated cover image (PNG) used when a product has no photo."""
+    first, second = COVER_COLORS[index % len(COVER_COLORS)]
+    cx, cy = width // 2, height // 2
+    rows = bytearray()
+
+    for y in range(height):
+        rows.append(0)
+        for x in range(width):
+            t = (x / width + y / height) / 2
+            color = [a + (b - a) * t for a, b in zip(first, second)]
+            distance = abs(x - cx) + abs(y - cy)
+
+            if distance < 70:
+                light = 0.9
+            elif 105 < distance < 117:
+                light = 0.6
+            elif (x - width) ** 2 + y ** 2 < 210 ** 2 or x ** 2 + (y - height) ** 2 < 170 ** 2:
+                light = 0.12
+            else:
+                light = 0
+
+            rows.extend(int(v + (255 - v) * light) for v in color)
+
+    def chunk(kind, data):
+        return (
+            struct.pack(">I", len(data)) + kind + data
+            + struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff)
+        )
+
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(bytes(rows), 6))
+        + chunk(b"IEND", b"")
+    )
+
+
+def category_index(category):
+    return CATEGORIES.index(category) if category in CATEGORIES else 7
+
+
+def image_type(data):
+    """Accept only real JPEG, PNG or WEBP files."""
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def uploaded_image(product_id):
+    try:
+        con = db()
+        try:
+            with con.cursor() as cur:
+                cur.execute(
+                    "SELECT mime, data FROM product_images WHERE product_id = %s",
+                    (product_id,)
+                )
+                return cur.fetchone()
+        finally:
+            con.close()
+    except Exception:
+        app.logger.exception("Could not load product image")
+        return None
+
+
+def send_picture(chat_id, data, caption, keyboard):
+    """Upload image bytes to Telegram. Returns True on success."""
+    if not BOT_TOKEN:
+        return False
+    try:
+        response = requests.post(
+            f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto",
+            data={
+                "chat_id": str(chat_id),
+                "caption": caption,
+                "parse_mode": "HTML",
+                "reply_markup": json.dumps(keyboard)
+            },
+            files={"photo": ("product.png", data)},
+            timeout=30
+        )
+        return bool(response.json().get("ok"))
+    except (requests.RequestException, ValueError):
+        app.logger.error("sendPhoto failed")
+        return False
+
+
+@app.route("/img/cover/<int:index>.png")
+def cover_image(index):
+    return (
+        cover_png(index % len(COVER_COLORS)), 200,
+        {"Content-Type": "image/png", "Cache-Control": "public, max-age=86400"}
+    )
+
+
+@app.route("/img/product/<int:product_id>")
+def product_image(product_id):
+
+    row = uploaded_image(product_id)
+
+    if row:
+        return bytes(row["data"]), 200, {
+            "Content-Type": row["mime"],
+            "Cache-Control": "public, max-age=300",
+            "X-Content-Type-Options": "nosniff"
+        }
+
+    con = db()
+    try:
+        with con.cursor() as cur:
+            cur.execute(
+                "SELECT category, image_url FROM products WHERE id = %s",
+                (product_id,)
+            )
+            product = cur.fetchone()
+    finally:
+        con.close()
+
+    if not product:
+        abort(404)
+
+    if product.get("image_url"):
+        return redirect(product["image_url"])
+
+    return redirect(f"/img/cover/{category_index(product['category'])}.png")
+
+
+@app.route("/admin/images", methods=["GET", "POST"])
+@admin_page
+def admin_images():
+
+    notice = ""
+    con = db()
+
+    try:
+        with con.cursor() as cur:
+
+            if request.method == "POST":
+                product_id = valid_id(request.form.get("id"))
+
+                if request.form.get("action") == "delete":
+                    cur.execute(
+                        "DELETE FROM product_images WHERE product_id = %s",
+                        (product_id,)
+                    )
+                    notice = "تم حذف الصورة."
+                else:
+                    upload = request.files.get("image")
+                    data = upload.read() if upload else b""
+                    mime = image_type(data)
+
+                    if not mime:
+                        notice = "❌ اختر صورة JPG أو PNG أو WEBP (أقل من 5MB)."
+                    else:
+                        cur.execute("""
+                            INSERT INTO product_images(product_id, mime, data)
+                            VALUES(%s, %s, %s)
+                            ON CONFLICT(product_id)
+                            DO UPDATE SET mime = EXCLUDED.mime, data = EXCLUDED.data
+                        """, (product_id, mime, psycopg2.Binary(data)))
+                        notice = "✅ تم حفظ الصورة."
+
+                con.commit()
+
+            cur.execute("SELECT id, name, category FROM products ORDER BY id DESC")
+            products = cur.fetchall()
+    finally:
+        con.close()
+
+    return render_template("images.html", products=products, notice=notice)
+
+
+TEMPLATES["images.html"] = r'''{% extends "base.html" %}
+{% block title %}صور المنتجات{% endblock %}
+{% block content %}
+<h1>🖼️ صور المنتجات</h1>
+<p>ارفع صورة لكل منتج من هاتفك. المنتج بدون صورة يظهر بغلاف ملوّن تلقائي.</p>
+{% if notice %}<div class="card"><h3>{{ notice }}</h3></div>{% endif %}
+<div class="grid">
+{% for p in products %}
+<div class="card">
+<img src="/img/product/{{ p.id }}" alt="" style="width:100%;height:140px;object-fit:cover;border-radius:12px" loading="lazy">
+<h3>{{ p.name }}</h3>
+<form method="post" enctype="multipart/form-data">
+<input type="hidden" name="_csrf_token" value="{{ csrf_token_value }}">
+<input type="hidden" name="id" value="{{ p.id }}">
+<input type="file" name="image" accept="image/jpeg,image/png,image/webp" required>
+<button class="gold">رفع الصورة</button>
+</form>
+<form method="post">
+<input type="hidden" name="_csrf_token" value="{{ csrf_token_value }}">
+<input type="hidden" name="id" value="{{ p.id }}">
+<input type="hidden" name="action" value="delete">
+<button class="danger">حذف الصورة المرفوعة</button>
+</form>
+</div>
+{% else %}<p>أضف منتجات أولاً.</p>{% endfor %}
+</div>
+{% endblock %}
+'''
+
+
+# =====================================================
 # 6) بوت تيليغرام
 # =====================================================
 
@@ -1188,14 +1438,28 @@ def show_welcome(chat_id, first_name=""):
 
     send(
         chat_id,
-        f"✨ <b>أهلاً{name} في {esc(STORE_NAME)}</b> ✨\n\n"
-        "متجرك للخدمات والمنتجات الرقمية 🌐\n"
-        "اشتراكات • ذكاء اصطناعي • بطاقات وألعاب • والمزيد\n\n"
-        "⚡ تسليم سريع   🔒 دفع آمن   💬 دعم مباشر\n\n"
-        "اختر من القائمة بالأسفل لتبدأ 👇",
-        main_menu(),
-        html=True
+        "استخدم القائمة بالأسفل في أي وقت 👇",
+        main_menu()
     )
+
+    text = (
+        f"✨ <b>أهلاً{name} في {esc(STORE_NAME)}</b> ✨\n"
+        "━━━━━━━━━━━━━━\n"
+        "🤖 ذكاء اصطناعي  🎮 ألعاب  🎬 ترفيه\n"
+        "⚡ تسليم سريع  🔒 دفع آمن  💬 دعم مباشر\n"
+        "━━━━━━━━━━━━━━\n"
+        "ماذا تريد اليوم؟"
+    )
+    keyboard = {"inline_keyboard": [
+        [{"text": "🛍️ تصفّح الأقسام", "callback_data": "cats"}],
+        [{"text": "🔥 الأحدث", "callback_data": "latest"},
+         {"text": "📦 طلباتي", "callback_data": "orders"}],
+        [{"text": "💳 طرق الدفع", "callback_data": "pay"},
+         {"text": "📞 الدعم", "callback_data": "support"}]
+    ]}
+
+    if not send_picture(chat_id, cover_png(7), text, keyboard):
+        send(chat_id, text, keyboard, html=True)
 
 
 def show_categories(chat_id):
@@ -1237,7 +1501,12 @@ def product_card(chat_id, product, buttons):
     )
     keyboard = {"inline_keyboard": buttons}
 
-    if product.get("image_url"):
+    row = uploaded_image(product["id"])
+
+    if row and send_picture(chat_id, bytes(row["data"]), text, keyboard):
+        return
+
+    if not row and product.get("image_url"):
         result = tg("sendPhoto", {
             "chat_id": chat_id,
             "photo": product["image_url"],
@@ -1248,7 +1517,26 @@ def product_card(chat_id, product, buttons):
         if result.get("ok"):
             return
 
-    send(chat_id, text, keyboard, html=True)
+    cover = cover_png(category_index(product["category"]))
+
+    if not send_picture(chat_id, cover, text, keyboard):
+        send(chat_id, text, keyboard, html=True)
+
+
+def show_latest(chat_id):
+
+    products = fetch("SELECT * FROM products ORDER BY id DESC LIMIT 5", ())
+
+    if not products:
+        send(chat_id, "سنضيف المنتجات قريباً ✨")
+        return
+
+    send(chat_id, "🔥 <b>أحدث المنتجات</b>", html=True)
+
+    for product in products:
+        product_card(chat_id, product, [[
+            {"text": "✅ اطلب الآن", "callback_data": f"order:{product['id']}"}
+        ]])
 
 
 def show_products(chat_id, category, page=0):
@@ -1720,7 +2008,19 @@ def webhook():
             data = query.get("data", "")
             username = query.get("from", {}).get("username", "")
 
-            if data == "cats":
+            if data == "latest":
+                show_latest(chat_id)
+
+            elif data == "orders":
+                show_orders(chat_id)
+
+            elif data == "pay":
+                send(chat_id, payment_text(), html=True)
+
+            elif data == "support":
+                show_support(chat_id)
+
+            elif data == "cats":
                 show_categories(chat_id)
 
             elif data.startswith("cat:"):
@@ -1777,13 +2077,16 @@ def webhook():
         elif text == "🛍️ المنتجات":
             show_categories(chat_id)
 
-        elif text == "📦 طلباتي":
+        elif text == "🔥 الأحدث":
+            show_latest(chat_id)
+
+        elif text in ("📦 طلباتي", "/orders"):
             show_orders(chat_id)
 
         elif text == "💳 طرق الدفع":
             send(chat_id, payment_text(), html=True)
 
-        elif text in ("📞 الدعم", "📞 التواصل"):
+        elif text in ("📞 الدعم", "📞 التواصل", "/support"):
             show_support(chat_id)
 
         elif text == "🌐 اللغة" or text.startswith("/"):
@@ -2191,7 +2494,9 @@ def admin_settings():
                 "allowed_updates": ["message", "callback_query"]
             })
             tg("setMyCommands", {"commands": [
-                {"command": "start", "description": "فتح المتجر"}
+                {"command": "start", "description": "فتح المتجر"},
+                {"command": "orders", "description": "طلباتي"},
+                {"command": "support", "description": "الدعم"}
             ]})
             notice = (
                 "✅ تم ربط البوت بنجاح. أرسل /start للبوت."
@@ -3070,10 +3375,10 @@ def admin_finance():
                     GROUP BY 1
                 )
                 SELECT
-                    to_char(m,'YYYY-MM') month,
-                    round(sum(revenue),2) revenue,
-                    round(sum(expenses),2) expenses,
-                    round(sum(revenue)-sum(expenses),2) profit
+                    to_char(m,'YYYY-MM') AS month,
+                    round(sum(revenue),2) AS revenue,
+                    round(sum(expenses),2) AS expenses,
+                    round(sum(revenue)-sum(expenses),2) AS profit
                 FROM x
                 GROUP BY m
                 ORDER BY m DESC
